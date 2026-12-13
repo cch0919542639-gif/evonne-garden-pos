@@ -1,7 +1,7 @@
 {
-  "versionCode": 7,
-  "versionName": "1.6",
+  "versionCode": 8,
+  "versionName": "1.7",
   "apkUrl": "https://github.com/cch0919542639-gif/evonne-garden-pos/releases/latest/download/pos_tablet_app.apk",
-  "rollbackUrl": "",
-  "releaseNotes": "v1.6 (Build 7) 台灣電子發票 + 多元支付整合版：\n1. 新增台灣電子發票閘道（通用加值中心 Webhook + 本機 Sandbox 字軌模擬）、統編/手機條碼/愛心碼即時校驗、57/80mm 電子發票證明聯雙 QR Code 列印與退單作廢連動\n2. 新增 LINE Pay / 街口支付掃碼扣款視窗與 TWQR 共通收款 QR Code 顯示介面（支援 OFF 純記帳 / SANDBOX 模擬 / LIVE 連線）\n3. SQLite 升級 DB_VERSION=3 與完整快照相容遷移"
+  "rollbackUrl": "https://github.com/cch0919542639-gif/evonne-garden-pos/releases/download/v1.6/pos_tablet_app.apk",
+  "releaseNotes": "v1.7 (Build 8) 門市實戰完整升級版：\n1. ⏳ 先出單(待結帳)＋💰現場收款＋🔗多單/多桌次合併結帳＋🧹清桌釋放桌號\n2. 📱 區網副機/iPad點餐與👨‍🍳內場即時看單（預載先前訂單＋新單最大音量警報＋完整附加選項與隨餐換購飲品）\n3. 🏷️ 40×25mm 貼紙精準排版（品項優先＋單號桌號黑底標示）\n4. 🛡️ 作廢二次確認＆複製回點菜單、關帳防重複鎖＆熱銷Top5/作廢/折扣統計、自訂折扣金額＆自訂品項、小點新增簡餐單點"
 }

@@ -1011,7 +1011,8 @@ public class PosPrintEngine {
         sb.append("時間：").append(cr.time).append("\n");
         sb.append("========================\n");
         sb.append("有效訂單：").append(cr.validCount).append(" 筆\n");
-        sb.append("作廢退單：").append(cr.voidCount).append(" 筆\n");
+        sb.append("作廢退單：").append(cr.voidCount).append(" 筆（共 $").append(cr.voidAmount).append("）\n");
+        sb.append("累計折扣：-$").append(cr.discountTotal).append("\n");
         sb.append("今日淨營業額：$").append(cr.netSales).append("\n");
         sb.append("現金實收小計：$").append(cr.cashSales).append("\n");
         sb.append("期初留底零用金：$").append(cr.openingFloat).append("\n");
@@ -1022,11 +1023,11 @@ public class PosPrintEngine {
             sb.append("• ").append(e.getKey()).append("：$").append(e.getValue()).append("\n");
         }
         sb.append("========================\n");
-        sb.append("【熱銷品項統計】\n");
-        int shown = 0;
-        for (Map.Entry<String, Integer> e : itemRank.entrySet()) {
-            sb.append("• ").append(e.getKey()).append(" x").append(e.getValue()).append("\n");
-            if (++shown >= 30) break;
+        sb.append("【熱銷品項前 5 名】\n");
+        List<Map.Entry<String, Integer>> top5 = sortTopItems(itemRank, 5);
+        for (int i = 0; i < top5.size(); i++) {
+            Map.Entry<String, Integer> e = top5.get(i);
+            sb.append((i + 1)).append(". ").append(e.getKey()).append(" x").append(e.getValue()).append("\n");
         }
 
         TextPaint tp = makeBoldPaint(25f * widthFactor * scale);
@@ -1038,6 +1039,18 @@ public class PosPrintEngine {
         canvas.drawColor(Color.WHITE);
         drawStaticLayout(canvas, layout, leftPad, 16);
         return bmp;
+    }
+
+    public static List<Map.Entry<String, Integer>> sortTopItems(Map<String, Integer> itemRank, int limit) {
+        List<Map.Entry<String, Integer>> list = new ArrayList<>();
+        if (itemRank != null) list.addAll(itemRank.entrySet());
+        java.util.Collections.sort(list, new java.util.Comparator<Map.Entry<String, Integer>>() {
+            @Override public int compare(Map.Entry<String, Integer> a, Map.Entry<String, Integer> b) {
+                return Integer.compare(b.getValue(), a.getValue());
+            }
+        });
+        if (limit > 0 && list.size() > limit) return list.subList(0, limit);
+        return list;
     }
 
     public static Bitmap renderShiftHandoverBitmap(MainActivity.ShiftHandoverRecord sh, int widthMm) {
@@ -1137,15 +1150,15 @@ public class PosPrintEngine {
 
     // ==================== GoDEX DT2x 40x30mm 貼紙渲染與 EZPL / TSPL 封裝 ====================
     /**
-     * 渲染 40x30mm (203 DPI = 320x240 dots) 標籤黑白點陣圖 (支援字體縮放與防裁切邊距)
+     * 渲染 40x25mm (203 DPI = 320x200 dots) 標籤黑白點陣圖 (方案 A：品項優先 + 單號桌號獨立行 + 40x25mm 精準留白)
      */
     public static Bitmap renderLabelBitmap40x30(String callNum, String orderType,
                                                 int idx, int total,
                                                 String itemName, String modSummary,
                                                 String time, int unitPrice) {
         final int W = 320;
-        final int H = 240;
-        int pad = Math.max(6, labelMarginDots);
+        final int H = 200;
+        int pad = Math.max(10, labelMarginDots);
         int innerW = W - (pad * 2);
         float scale = Math.max(0.85f, labelFontScalePercent / 100f);
 
@@ -1153,57 +1166,85 @@ public class PosPrintEngine {
         Canvas canvas = new Canvas(bmp);
         canvas.drawColor(Color.WHITE);
 
-        TextPaint tpHeader = makeBoldPaint(23f * scale);
-        // 1. 頂部列：取餐號 + 用餐別 + (1/N)
-        canvas.drawText(callNum + " [" + orderType + "]", pad, 28, tpHeader);
-        TextPaint tpIdx = makeBoldPaint(21f * scale);
-        tpIdx.setTextAlign(Paint.Align.RIGHT);
-        canvas.drawText(idx + "/" + total, W - pad, 27, tpIdx);
-
-        Paint divPaint = new Paint();
-        divPaint.setColor(Color.BLACK);
-        divPaint.setStrokeWidth(2.5f);
-        canvas.drawLine(pad, 35, W - pad, 35, divPaint);
-
-        // 2. 品項名稱（粗體大字，過長自動微縮）
-        float baseItemSize = (itemName.length() > 8 ? 23f : 27f) * scale;
-        TextPaint tpItem = makeBoldPaint(baseItemSize);
+        // 1. 頂部預留 8 dots 安全留白，先印「品項名稱」（粗體大字，過長自動微縮）
+        float itemSize = (itemName.length() > 8 ? 19.5f : 22f) * scale;
+        TextPaint tpItem = makeBoldPaint(itemSize);
+        while (itemSize > 13f && tpItem.measureText(itemName) > innerW) {
+            itemSize -= 1.5f;
+            tpItem.setTextSize(itemSize);
+        }
         StaticLayout itemLayout = StaticLayout.Builder
             .obtain(itemName, 0, itemName.length(), tpItem, innerW)
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
             .setMaxLines(1)
             .build();
-        drawStaticLayout(canvas, itemLayout, pad, 39);
+        int curY = 8;
+        drawStaticLayout(canvas, itemLayout, pad, curY);
+        curY += itemLayout.getHeight() + 3;
 
-        // 3. 客製化與附餐/加價明細（自動換行）
-        TextPaint tpMod = makeBoldPaint(19f * scale);
-        StaticLayout modLayout = StaticLayout.Builder
-            .obtain(modSummary, 0, modSummary.length(), tpMod, innerW)
-            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-            .setMaxLines(4)
-            .build();
-        drawStaticLayout(canvas, modLayout, pad, 42 + itemLayout.getHeight());
+        // 2. 單號 + 桌號/類型 獨立一行黑底白字標示
+        String orderBadge = callNum + " · " + orderType;
+        float badgeTextSize = 15.5f * scale;
+        TextPaint tpBadge = makeBoldPaint(badgeTextSize);
+        while (badgeTextSize > 11.5f && tpBadge.measureText(orderBadge) > innerW - 12) {
+            badgeTextSize -= 1f;
+            tpBadge.setTextSize(badgeTextSize);
+        }
+        tpBadge.setColor(Color.WHITE);
+        int badgeH = Math.max(20, Math.round(badgeTextSize + 6));
+        Paint badgeBg = new Paint();
+        badgeBg.setColor(Color.BLACK);
+        canvas.drawRoundRect(new android.graphics.RectF(pad, curY, W - pad, curY + badgeH), 4, 4, badgeBg);
+        Paint.FontMetrics fm = tpBadge.getFontMetrics();
+        float badgeBaseY = curY + (badgeH / 2f) - ((fm.ascent + fm.descent) / 2f);
+        canvas.drawText(orderBadge, pad + 6, badgeBaseY, tpBadge);
+        curY += badgeH + 4;
 
-        // 4. 底部店名、時間與單價
-        canvas.drawLine(pad, H - 34, W - pad, H - 34, divPaint);
-        TextPaint tpFooter = makeBoldPaint(18f * scale);
-        canvas.drawText(getEffectiveShortName() + " " + time, pad, H - 10, tpFooter);
-        tpFooter.setTextAlign(Paint.Align.RIGHT);
-        canvas.drawText("$" + unitPrice, W - pad, H - 10, tpFooter);
+        // 3. 客製化與附餐/加價明細（自動換行，不壓到底部分隔線）
+        int footerLineY = H - 28;
+        if (modSummary != null && !modSummary.trim().isEmpty()) {
+            TextPaint tpMod = makeBoldPaint(15.5f * scale);
+            StaticLayout modLayout = StaticLayout.Builder
+                .obtain(modSummary, 0, modSummary.length(), tpMod, innerW)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setMaxLines(4)
+                .build();
+            if (curY + modLayout.getHeight() > footerLineY - 2) {
+                tpMod.setTextSize(13.5f * scale);
+                modLayout = StaticLayout.Builder
+                    .obtain(modSummary, 0, modSummary.length(), tpMod, innerW)
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                    .setMaxLines(4)
+                    .build();
+            }
+            drawStaticLayout(canvas, modLayout, pad, curY);
+        }
+
+        // 4. 底部：店名 + 時間 ｜ 張數序號 (1/N) + 單價
+        Paint divPaint = new Paint();
+        divPaint.setColor(Color.BLACK);
+        divPaint.setStrokeWidth(2f);
+        canvas.drawLine(pad, footerLineY, W - pad, footerLineY, divPaint);
+
+        TextPaint tpFooterL = makeBoldPaint(14.5f * scale);
+        canvas.drawText(getEffectiveShortName() + " " + time, pad, H - 7, tpFooterL);
+
+        TextPaint tpFooterR = makeBoldPaint(15.5f * scale);
+        tpFooterR.setTextAlign(Paint.Align.RIGHT);
+        canvas.drawText(idx + "/" + total + "  $" + unitPrice, W - pad, H - 7, tpFooterR);
 
         return bmp;
     }
 
     /**
-     * 封裝為 GoDEX DT2x 原生 EZPL 指令 (^Q30,3 / ^W40 / ^L / Q0,0,40,240<CR><LF><raw_bitmap> / E)
-     * 修正：GoDEX EZPL Pattern 標準語法為 Qx,y,width_bytes,height_dots (不含 v,)，避免印出空白標籤。
+     * 封裝為 GoDEX DT2x 原生 EZPL 指令 (40x25mm: ^Q25,3 / ^W40 / ^L / Q0,0,40,200<CR><LF><raw_bitmap> / E)
      */
     public static byte[] encodeEzplLabel40x30(Bitmap bmp) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         int widthBytes = 40; // 320 / 8 = 40 bytes
-        int height = 240;
+        int height = bmp.getHeight(); // 200 dots (25mm)
 
-        String header = "^Q30,3\r\n^W40\r\n^H12\r\n^P1\r\n^S3\r\n^L\r\n"
+        String header = "^Q25,3\r\n^W40\r\n^H12\r\n^P1\r\n^S3\r\n^L\r\n"
             + "Q0,0," + widthBytes + "," + height + "\r\n";
         out.write(header.getBytes(StandardCharsets.US_ASCII));
 
@@ -1226,14 +1267,14 @@ public class PosPrintEngine {
     }
 
     /**
-     * 封裝為 TSPL 指令 (SIZE 40 mm,30 mm / GAP 3 mm,0 mm / CLS / BITMAP 0,0,40,240,0,<raw> / PRINT 1,1)
+     * 封裝為 TSPL 指令 (40x25mm: SIZE 40 mm,25 mm / GAP 3 mm,0 mm / CLS / BITMAP 0,0,40,200,0,<raw> / PRINT 1,1)
      */
     public static byte[] encodeTsplLabel40x30(Bitmap bmp) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         int widthBytes = 40;
-        int height = 240;
+        int height = bmp.getHeight(); // 200 dots (25mm)
 
-        String header = "SIZE 40 mm,30 mm\r\nGAP 3 mm,0 mm\r\nDIRECTION 1\r\nCLS\r\n"
+        String header = "SIZE 40 mm,25 mm\r\nGAP 3 mm,0 mm\r\nDIRECTION 1\r\nCLS\r\n"
             + "BITMAP 0,0," + widthBytes + "," + height + ",0,";
         out.write(header.getBytes(StandardCharsets.US_ASCII));
 

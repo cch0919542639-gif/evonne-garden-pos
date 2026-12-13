@@ -234,6 +234,8 @@ public class MainActivity extends Activity {
         public String paymentTxId = "";
         public String paymentProvider = "";
         public transient boolean triggerCashDrawer = false;
+        public transient boolean tableCleared = false;
+        public transient boolean kitchenServed = false;
     }
 
     public static class StaffMember {
@@ -274,6 +276,8 @@ public class MainActivity extends Activity {
         public String time;
         public int validCount;
         public int voidCount;
+        public int voidAmount;
+        public int discountTotal;
         public int netSales;
         public int cashSales;
         public int openingFloat = 2000;
@@ -337,12 +341,12 @@ public class MainActivity extends Activity {
         "去冰", "3分微冰", "5分半冰", "8分少冰", "10分正常冰", "常溫"
     };
 
-    private static final AddonOption[] ADDONS_PASTA_PIZZA = {
+    static final AddonOption[] ADDONS_PASTA_PIZZA = {
         new AddonOption("升級焗烤", 50),
         new AddonOption("升級松露", 50),
         new AddonOption("升級全素起司", 80)
     };
-    private static final AddonOption[] ADDONS_SET_MEAL = {
+    static final AddonOption[] ADDONS_SET_MEAL = {
         new AddonOption("加爌肉", 40),
         new AddonOption("加植蛋", 40),
         new AddonOption("加叉燒", 50),
@@ -351,13 +355,13 @@ public class MainActivity extends Activity {
         new AddonOption("加和牛排", 80)
     };
     // 飲品加料（含濃奶/厚奶+$20、鮮奶+$30、寒天愛玉+$15、鳳梨椰果+$10）
-    private static final AddonOption[] ADDONS_DRINK_COMMON = {
+    static final AddonOption[] ADDONS_DRINK_COMMON = {
         new AddonOption("寒天愛玉", 15),
         new AddonOption("鳳梨椰果", 10),
         new AddonOption("厚奶(濃奶)", 20),
         new AddonOption("鮮奶", 30)
     };
-    private static final AddonOption[] ADDONS_THICK_MILK = {
+    static final AddonOption[] ADDONS_THICK_MILK = {
         new AddonOption("厚奶升級鮮奶", 10),
         new AddonOption("寒天愛玉", 15),
         new AddonOption("鳳梨椰果", 10),
@@ -376,6 +380,16 @@ public class MainActivity extends Activity {
     private LinearLayout llCategoryBar;
     private LinearLayout llBrothQuickBar;
     private GridLayout glMenuGrid;
+    private LinearLayout posLeftPane, posRightPane, posPreviewPane;
+    private LinearLayout llPreviewList;
+    private ScrollView svCart, svPreview;
+    private TextView tvPreviewCount, tvPreviewTotal;
+    private Button btnLastOrderQuickConfirm;
+    private boolean orderPreviewSidebarEnabled = false;
+    private boolean isClosingInProgress = false;
+    private boolean localWebServerEnabled = true;
+    private LocalWebOrderServer localWebServer;
+    private static final String PAY_METHOD_PENDING = "待結帳";
     private TextView tvCartHeaderType, tvCartRuleHint;
     private LinearLayout llCartList;
     private CheckBox cbGlobalReceipt, cbGlobalLabels;
@@ -412,6 +426,7 @@ public class MainActivity extends Activity {
         refreshAllPosViews();
         handleIncomingConfigIntent();
         startQrOrderAutoPoller();
+        initLocalWebServer();
         refreshPrinterStatusBadge();
         if (googleSheetUrl != null && !googleSheetUrl.trim().isEmpty()) {
             CloudSyncManager.flushPendingSyncQueueAsync(googleSheetUrl, dbHelper, new CloudSyncManager.SyncCallback() {
@@ -425,6 +440,60 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void initLocalWebServer() {
+        if (localWebServer == null) {
+            localWebServer = new LocalWebOrderServer(new LocalWebOrderServer.OrderReceiver() {
+                @Override public List<MenuItem> getMenuItems() { return new ArrayList<>(menuItems); }
+                @Override public List<DrinkUpgradeOption> getMealDrinkPool() { return new ArrayList<>(mealDrinkPool); }
+                @Override public String getStoreName() { return PosPrintEngine.getEffectiveShortName(); }
+                @Override public void onOrderReceived(CloudSyncManager.PendingQrOrder order) {
+                    pendingQrOrders.add(0, order);
+                    updateQrOrdersBadge();
+                    try {
+                        android.media.ToneGenerator tg = new android.media.ToneGenerator(
+                            android.media.AudioManager.STREAM_ALARM, 100);
+                        tg.startTone(android.media.ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 600);
+                    } catch (Exception ignored) {}
+                    Toast.makeText(MainActivity.this,
+                        "📱 收到 iPad/副機點餐 (" + order.table + "｜$" + order.total + ")",
+                        Toast.LENGTH_LONG).show();
+                }
+                @Override public List<OrderRecord> getActiveOrders() { return new ArrayList<>(ordersHistory); }
+                @Override public List<CloudSyncManager.PendingQrOrder> getPendingQrOrders() { return new ArrayList<>(pendingQrOrders); }
+                @Override public boolean toggleOrderServed(final long dbId) {
+                    boolean found = false;
+                    for (OrderRecord o : ordersHistory) {
+                        if (o.dbId == dbId) {
+                            o.kitchenServed = !o.kitchenServed;
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (found) {
+                        saveOrderRuntimeFlags();
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() {
+                                if (viewOrders != null && viewOrders.getVisibility() == View.VISIBLE) rebuildOrdersTab();
+                            }
+                        });
+                    }
+                    return found;
+                }
+            });
+        }
+        if (localWebServerEnabled) {
+            localWebServer.start();
+        } else {
+            localWebServer.stop();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (localWebServer != null) localWebServer.stop();
+    }
+
     private void startQrOrderAutoPoller() {
         qrPollHandler.postDelayed(new Runnable() {
             @Override
@@ -435,10 +504,15 @@ public class MainActivity extends Activity {
                         public void onResult(boolean ok, String msg, List<CloudSyncManager.PendingQrOrder> list) {
                             if (ok && list != null) {
                                 int prevSize = pendingQrOrders.size();
+                                List<CloudSyncManager.PendingQrOrder> localIpadOrders = new ArrayList<>();
+                                for (CloudSyncManager.PendingQrOrder cur : pendingQrOrders) {
+                                    if (cur.orderId != null && cur.orderId.startsWith("IPAD-")) localIpadOrders.add(cur);
+                                }
                                 pendingQrOrders.clear();
+                                pendingQrOrders.addAll(localIpadOrders);
                                 pendingQrOrders.addAll(list);
                                 updateQrOrdersBadge();
-                                if (list.size() > prevSize) {
+                                if (pendingQrOrders.size() > prevSize) {
                                     try {
                                         android.media.ToneGenerator tg = new android.media.ToneGenerator(
                                             android.media.AudioManager.STREAM_NOTIFICATION, 100);
@@ -584,6 +658,37 @@ public class MainActivity extends Activity {
         PosPrintEngine.storeReceiptFooter = dbHelper.getSetting("store_receipt_footer", "");
 
         List<MenuItem> storedMenu = dbHelper.loadMenuItems();
+        if (!"1".equals(dbHelper.getSetting("menu_patch_snack_addons_v1", "0"))) {
+            boolean hasSnackCat = false;
+            java.util.Set<Integer> existingIds = new java.util.HashSet<>();
+            java.util.Set<String> existingNames = new java.util.HashSet<>();
+            for (MenuItem m : storedMenu) {
+                existingIds.add(m.id);
+                existingNames.add(m.name);
+                if ("小點&湯".equals(m.cat)) hasSnackCat = true;
+            }
+            if (hasSnackCat) {
+                MenuItem[] extraSnacks = {
+                    new MenuItem(706, "小點&湯", "素食爌肉", "純素｜單點", 40, false, false, false, false, false, new String[]{"純素"}),
+                    new MenuItem(707, "小點&湯", "港式植叉燒", "純素｜單點", 50, false, false, false, false, false, new String[]{"純素"}),
+                    new MenuItem(708, "小點&湯", "甘蔗棒棒腿", "純素｜單點", 60, false, false, false, false, false, new String[]{"純素"}),
+                    new MenuItem(709, "小點&湯", "古早味滷排", "蛋素｜單點", 70, false, false, false, false, false, new String[]{"蛋素"}),
+                    new MenuItem(710, "小點&湯", "植物和牛排", "純素｜單點", 80, false, false, false, false, false, new String[]{"純素"})
+                };
+                boolean addedAny = false;
+                for (MenuItem es : extraSnacks) {
+                    if (!existingIds.contains(es.id) && !existingNames.contains(es.name)) {
+                        dbHelper.upsertMenuItem(es);
+                        storedMenu.add(es);
+                        addedAny = true;
+                    }
+                }
+                if (addedAny) {
+                    dbHelper.setSetting("menu_patch_snack_addons_v1", "1");
+                }
+            }
+            dbHelper.setSetting("menu_patch_snack_addons_v1", "1");
+        }
         menuItems.clear();
         menuItems.addAll(storedMenu);
         rebuildMealDrinkPool();
@@ -610,6 +715,13 @@ public class MainActivity extends Activity {
         PosPrintEngine.labelBtMac = dbHelper.getSetting("label_bt_mac", "");
         PosPrintEngine.labelUsbId = dbHelper.getSetting("label_usb_id", "");
         PosPrintEngine.autoOpenCashDrawerOnCash = "1".equals(dbHelper.getSetting("auto_open_cash_drawer", "0"));
+        localWebServerEnabled = !"0".equals(dbHelper.getSetting("local_web_server", "1"));
+        String savedSidebar = dbHelper.getSetting("order_preview_sidebar", "");
+        if (savedSidebar.isEmpty()) {
+            orderPreviewSidebarEnabled = getResources().getConfiguration().smallestScreenWidthDp >= 720;
+        } else {
+            orderPreviewSidebarEnabled = "1".equals(savedSidebar);
+        }
         googleSheetUrl = dbHelper.getSetting("google_sheet_url", "");
         otaManifestUrl = dbHelper.getSetting("ota_manifest_url", DEFAULT_OTA_MANIFEST_URL);
         managerPin = dbHelper.getSetting("manager_pin", "");
@@ -639,6 +751,7 @@ public class MainActivity extends Activity {
 
         ordersHistory.clear();
         ordersHistory.addAll(dbHelper.loadActiveOrders(menuItems));
+        restoreOrderRuntimeFlags();
 
         closingHistory.clear();
         closingHistory.addAll(dbHelper.loadClosingHistory());
@@ -774,6 +887,11 @@ public class MainActivity extends Activity {
         menuItems.add(new MenuItem(703, "小點&湯", "玉米濃湯", "奶素", 60, false, false, false, false, false, new String[]{"奶素", "加胡椒", "不加胡椒"}));
         menuItems.add(new MenuItem(704, "小點&湯", "南瓜濃湯", "奶素", 60, false, false, false, false, false, new String[]{"奶素"}));
         menuItems.add(new MenuItem(705, "小點&湯", "蕃茄濃湯", "純素", 60, false, false, false, false, false, new String[]{"純素"}));
+        menuItems.add(new MenuItem(706, "小點&湯", "素食爌肉", "純素｜單點", 40, false, false, false, false, false, new String[]{"純素"}));
+        menuItems.add(new MenuItem(707, "小點&湯", "港式植叉燒", "純素｜單點", 50, false, false, false, false, false, new String[]{"純素"}));
+        menuItems.add(new MenuItem(708, "小點&湯", "甘蔗棒棒腿", "純素｜單點", 60, false, false, false, false, false, new String[]{"純素"}));
+        menuItems.add(new MenuItem(709, "小點&湯", "古早味滷排", "蛋素｜單點", 70, false, false, false, false, false, new String[]{"蛋素"}));
+        menuItems.add(new MenuItem(710, "小點&湯", "植物和牛排", "純素｜單點", 80, false, false, false, false, false, new String[]{"純素"}));
 
         // 8. 冷壓萃茶 (僅供冷飲)
         menuItems.add(new MenuItem(801, "冷壓萃茶", "毛尖綠茶", "僅供冷飲", 30, true, false, false, true, false, null));
@@ -996,10 +1114,11 @@ public class MainActivity extends Activity {
         LinearLayout container = new LinearLayout(this);
         container.setOrientation(LinearLayout.HORIZONTAL);
 
-        // LEFT PANE (60% width)
-        LinearLayout leftPane = new LinearLayout(this);
-        leftPane.setOrientation(LinearLayout.VERTICAL);
-        leftPane.setPadding(dp(8), dp(8), dp(8), dp(8));
+        // LEFT PANE
+        posLeftPane = new LinearLayout(this);
+        posLeftPane.setOrientation(LinearLayout.VERTICAL);
+        posLeftPane.setPadding(dp(8), dp(8), dp(8), dp(8));
+        LinearLayout leftPane = posLeftPane;
 
         // Order Type Bar
         LinearLayout typeBar = new LinearLayout(this);
@@ -1073,38 +1192,91 @@ public class MainActivity extends Activity {
         leftPane.addView(svMenu, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // RIGHT PANE (40% width - Cart & Checkout)
-        LinearLayout rightPane = new LinearLayout(this);
-        rightPane.setOrientation(LinearLayout.VERTICAL);
-        rightPane.setBackgroundColor(Color.parseColor("#1E293B"));
-        rightPane.setPadding(dp(8), dp(8), dp(8), dp(8));
+        // RIGHT PANE (Cart & Checkout)
+        posRightPane = new LinearLayout(this);
+        posRightPane.setOrientation(LinearLayout.VERTICAL);
+        posRightPane.setBackgroundColor(Color.parseColor("#1E293B"));
+        posRightPane.setPadding(dp(8), dp(8), dp(8), dp(8));
+        LinearLayout rightPane = posRightPane;
 
-        // Cart Header
+        // Cart Header (改為上下雙橫條：上方全寬顯示桌號與貼紙規則，下方橫排操作按鈕，避免擠壓折行)
         LinearLayout cartHeader = new LinearLayout(this);
-        cartHeader.setOrientation(LinearLayout.HORIZONTAL);
-        cartHeader.setGravity(Gravity.CENTER_VERTICAL);
+        cartHeader.setOrientation(LinearLayout.VERTICAL);
 
-        LinearLayout cartTitles = new LinearLayout(this);
-        cartTitles.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout cartTopBar = new LinearLayout(this);
+        cartTopBar.setOrientation(LinearLayout.HORIZONTAL);
+        cartTopBar.setGravity(Gravity.CENTER_VERTICAL);
+        cartTopBar.setBackground(roundBg(Color.parseColor("#0F172A"), Color.parseColor("#334155"), 1, 6));
+        cartTopBar.setPadding(dp(8), dp(4), dp(8), dp(4));
+
         tvCartHeaderType = new TextView(this);
         tvCartHeaderType.setText("🏠 內用 (1桌)");
         tvCartHeaderType.setTextColor(Color.WHITE);
-        tvCartHeaderType.setTextSize(15);
+        tvCartHeaderType.setTextSize(14);
         tvCartHeaderType.setTypeface(null, Typeface.BOLD);
+        tvCartHeaderType.setSingleLine(true);
 
         tvCartRuleHint = new TextView(this);
-        tvCartRuleHint.setText("預設：飲料印貼紙、餐點不印");
+        tvCartRuleHint.setText("飲料印貼紙・餐不印");
         tvCartRuleHint.setTextColor(Color.parseColor("#94A3B8"));
         tvCartRuleHint.setTextSize(11);
+        tvCartRuleHint.setSingleLine(true);
+        tvCartRuleHint.setGravity(Gravity.END);
 
-        cartTitles.addView(tvCartHeaderType);
-        cartTitles.addView(tvCartRuleHint);
-        cartHeader.addView(cartTitles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        cartTopBar.addView(tvCartHeaderType, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        cartTopBar.addView(tvCartRuleHint, new LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        cartHeader.addView(cartTopBar, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout cartBtnBar = new LinearLayout(this);
+        cartBtnBar.setOrientation(LinearLayout.HORIZONTAL);
+        cartBtnBar.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams lpBtnBar = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpBtnBar.topMargin = dp(4);
+        cartHeader.addView(cartBtnBar, lpBtnBar);
+
+        Button btnCustomItem = new Button(this);
+        btnCustomItem.setText("➕ 自訂品項");
+        btnCustomItem.setAllCaps(false);
+        btnCustomItem.setTextSize(11);
+        btnCustomItem.setTypeface(null, Typeface.BOLD);
+        btnCustomItem.setTextColor(Color.parseColor("#FEF08A"));
+        btnCustomItem.setBackground(roundBg(Color.parseColor("#854D0E"), Color.parseColor("#EAB308"), 1, 6));
+        btnCustomItem.setPadding(dp(6), 0, dp(6), 0);
+        btnCustomItem.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showCustomItemDialog(); }
+        });
+        LinearLayout.LayoutParams lpCustom = new LinearLayout.LayoutParams(0, dp(32), 1f);
+        lpCustom.rightMargin = dp(4);
+        cartBtnBar.addView(btnCustomItem, lpCustom);
+
+        btnLastOrderQuickConfirm = new Button(this);
+        btnLastOrderQuickConfirm.setText("🧾 上一筆");
+        btnLastOrderQuickConfirm.setAllCaps(false);
+        btnLastOrderQuickConfirm.setTextSize(11);
+        btnLastOrderQuickConfirm.setTextColor(Color.parseColor("#E0F2FE"));
+        btnLastOrderQuickConfirm.setBackground(roundBg(Color.parseColor("#0369A1"), 0, 0, 6));
+        btnLastOrderQuickConfirm.setPadding(dp(6), 0, dp(6), 0);
+        btnLastOrderQuickConfirm.setSingleLine(true);
+        btnLastOrderQuickConfirm.setVisibility(View.GONE);
+        btnLastOrderQuickConfirm.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                OrderRecord lastValid = getLatestValidOrder();
+                if (lastValid != null) showCustomerOrderConfirmDialog(lastValid);
+                else Toast.makeText(MainActivity.this, "目前尚無已結帳訂單", Toast.LENGTH_SHORT).show();
+            }
+        });
+        LinearLayout.LayoutParams lpLastConfirm = new LinearLayout.LayoutParams(0, dp(32), 1.3f);
+        lpLastConfirm.rightMargin = dp(4);
+        cartBtnBar.addView(btnLastOrderQuickConfirm, lpLastConfirm);
 
         Button btnClearCart = new Button(this);
         btnClearCart.setText("清空");
         btnClearCart.setAllCaps(false);
-        btnClearCart.setTextSize(12);
+        btnClearCart.setTextSize(11);
         btnClearCart.setTextColor(Color.WHITE);
         btnClearCart.setBackground(roundBg(Color.parseColor("#475569"), 0, 0, 6));
         btnClearCart.setOnClickListener(new View.OnClickListener() {
@@ -1114,13 +1286,13 @@ public class MainActivity extends Activity {
                 refreshCartUI();
             }
         });
-        cartHeader.addView(btnClearCart, new LinearLayout.LayoutParams(dp(64), dp(34)));
+        cartBtnBar.addView(btnClearCart, new LinearLayout.LayoutParams(dp(56), dp(32)));
 
         rightPane.addView(cartHeader, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // Cart Items ScrollView
-        ScrollView svCart = new ScrollView(this);
+        svCart = new ScrollView(this);
         llCartList = new LinearLayout(this);
         llCartList.setOrientation(LinearLayout.VERTICAL);
         llCartList.setPadding(0, dp(6), 0, dp(6));
@@ -1215,9 +1387,127 @@ public class MainActivity extends Activity {
         rightPane.addView(footer, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        container.addView(leftPane, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.60f));
-        container.addView(rightPane, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.40f));
+        // PREVIEW SIDEBAR PANE (Optional right-most live order confirmation panel for 10"+ tablets)
+        posPreviewPane = new LinearLayout(this);
+        posPreviewPane.setOrientation(LinearLayout.VERTICAL);
+        posPreviewPane.setBackgroundColor(Color.parseColor("#0B1324"));
+        posPreviewPane.setPadding(dp(8), dp(8), dp(8), dp(8));
+
+        LinearLayout previewHeader = new LinearLayout(this);
+        previewHeader.setOrientation(LinearLayout.HORIZONTAL);
+        previewHeader.setGravity(Gravity.CENTER_VERTICAL);
+        previewHeader.setPadding(0, 0, 0, dp(6));
+
+        TextView tvPrevTitle = new TextView(this);
+        tvPrevTitle.setText("👀 點菜即時確認");
+        tvPrevTitle.setTextColor(Color.parseColor("#38BDF8"));
+        tvPrevTitle.setTextSize(14);
+        tvPrevTitle.setTypeface(null, Typeface.BOLD);
+        previewHeader.addView(tvPrevTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        tvPreviewCount = new TextView(this);
+        tvPreviewCount.setText("0 份");
+        tvPreviewCount.setTextColor(Color.parseColor("#052E16"));
+        tvPreviewCount.setTextSize(12);
+        tvPreviewCount.setTypeface(null, Typeface.BOLD);
+        tvPreviewCount.setPadding(dp(8), dp(2), dp(8), dp(2));
+        tvPreviewCount.setBackground(roundBg(Color.parseColor("#34D399"), 0, 0, 10));
+        previewHeader.addView(tvPreviewCount);
+        posPreviewPane.addView(previewHeader);
+
+        svPreview = new ScrollView(this);
+        llPreviewList = new LinearLayout(this);
+        llPreviewList.setOrientation(LinearLayout.VERTICAL);
+        svPreview.addView(llPreviewList);
+        posPreviewPane.addView(svPreview, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        tvPreviewTotal = new TextView(this);
+        tvPreviewTotal.setText("合計 $0");
+        tvPreviewTotal.setTextColor(Color.parseColor("#FCD34D"));
+        tvPreviewTotal.setTextSize(16);
+        tvPreviewTotal.setTypeface(null, Typeface.BOLD);
+        tvPreviewTotal.setGravity(Gravity.END);
+        tvPreviewTotal.setPadding(dp(6), dp(6), dp(6), dp(4));
+        tvPreviewTotal.setBackground(roundBg(Color.parseColor("#0F172A"), Color.parseColor("#334155"), 1, 6));
+        posPreviewPane.addView(tvPreviewTotal, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        container.addView(posLeftPane);
+        container.addView(posRightPane);
+        container.addView(posPreviewPane);
+        applyPosPaneLayoutWeights();
         return container;
+    }
+
+    private void selectDineInTableAndClose(String tName, android.app.Dialog dialog) {
+        currentOrderType = "內用";
+        currentTable = tName;
+        for (CartItem ci : cart) {
+            if (!ci.manualLabelOverride) {
+                ci.printLabel = shouldPrintLabelByDefault(ci.menu.isDrink, currentOrderType);
+            }
+        }
+        refreshOrderTypeButtons();
+        refreshCartUI();
+        dialog.dismiss();
+    }
+
+    private void clearTableOrders(String tableName) {
+        String tag = "內用(" + tableName + ")";
+        for (OrderRecord o : ordersHistory) {
+            if (!o.voided && tag.equals(o.orderType)) {
+                o.tableCleared = true;
+            }
+        }
+        saveOrderRuntimeFlags();
+    }
+
+    private void saveOrderRuntimeFlags() {
+        org.json.JSONArray clearedArr = new org.json.JSONArray();
+        org.json.JSONArray servedArr = new org.json.JSONArray();
+        for (OrderRecord o : ordersHistory) {
+            if (o.dbId > 0) {
+                if (o.tableCleared) clearedArr.put(o.dbId);
+                if (o.kitchenServed) servedArr.put(o.dbId);
+            }
+        }
+        dbHelper.setSetting("cleared_table_order_ids", clearedArr.toString());
+        dbHelper.setSetting("served_order_ids", servedArr.toString());
+    }
+
+    private void restoreOrderRuntimeFlags() {
+        java.util.Set<Long> clearedSet = parseLongSet(dbHelper.getSetting("cleared_table_order_ids", "[]"));
+        java.util.Set<Long> servedSet = parseLongSet(dbHelper.getSetting("served_order_ids", "[]"));
+        for (OrderRecord o : ordersHistory) {
+            if (o.dbId > 0) {
+                if (clearedSet.contains(o.dbId)) o.tableCleared = true;
+                if (servedSet.contains(o.dbId)) o.kitchenServed = true;
+            }
+        }
+    }
+
+    private java.util.Set<Long> parseLongSet(String json) {
+        java.util.Set<Long> set = new java.util.HashSet<>();
+        try {
+            org.json.JSONArray arr = new org.json.JSONArray(json);
+            for (int i = 0; i < arr.length(); i++) set.add(arr.getLong(i));
+        } catch (Exception ignored) {}
+        return set;
+    }
+
+    private void applyPosPaneLayoutWeights() {
+        if (posLeftPane == null || posRightPane == null || posPreviewPane == null) return;
+        if (orderPreviewSidebarEnabled) {
+            posLeftPane.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.46f));
+            posRightPane.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.31f));
+            posPreviewPane.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.23f));
+            posPreviewPane.setVisibility(View.VISIBLE);
+        } else {
+            posLeftPane.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.60f));
+            posRightPane.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.40f));
+            posPreviewPane.setVisibility(View.GONE);
+        }
     }
 
     private Button makeOrderTypeBtn(String text, final String typeVal) {
@@ -1524,8 +1814,8 @@ public class MainActivity extends Activity {
             : ("外送".equals(currentOrderType) ? "🛵 外送" : "🛍️ " + currentOrderType);
         tvCartHeaderType.setText(typeDisplay);
         tvCartRuleHint.setText("內用".equals(currentOrderType)
-            ? "預設：單點飲料與隨餐附飲印貼紙、內用餐盒不印"
-            : "預設：外帶/外送全品項(含附餐飲品)皆印貼紙");
+            ? "飲料印貼紙・餐不印"
+            : "全品項印貼紙");
 
         llCartList.removeAllViews();
         if (cart.isEmpty()) {
@@ -1541,9 +1831,13 @@ public class MainActivity extends Activity {
                 final int idx = i;
                 final CartItem ci = cart.get(i);
 
+                boolean isLatest = (i == cart.size() - 1);
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.VERTICAL);
-                row.setBackground(roundBg(Color.parseColor("#0F172A"), Color.parseColor("#334155"), 1, 8));
+                row.setBackground(roundBg(
+                    Color.parseColor("#0F172A"),
+                    Color.parseColor(isLatest ? "#38BDF8" : "#334155"),
+                    isLatest ? 2 : 1, 8));
                 row.setPadding(dp(8), dp(6), dp(8), dp(6));
                 LinearLayout.LayoutParams lpRow = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1715,6 +2009,160 @@ public class MainActivity extends Activity {
         cbGlobalLabels.setText("🏷️ 印貼紙(" + stickers + "張)");
         tvCartSummary.setText("共 " + totalQty + " 項｜整單折讓 -$" + orderDiscount);
         tvCartGrandTotal.setText("應收 $" + getCartGrandTotal());
+
+        if (btnLastOrderQuickConfirm != null) {
+            OrderRecord lastValid = getLatestValidOrder();
+            if (lastValid != null) {
+                btnLastOrderQuickConfirm.setVisibility(View.VISIBLE);
+                btnLastOrderQuickConfirm.setText("🧾 上一筆 " + lastValid.callNum + " ($" + lastValid.total + ")");
+            } else {
+                btnLastOrderQuickConfirm.setVisibility(View.GONE);
+            }
+        }
+        refreshPreviewSidebarUI(totalQty);
+        if (svCart != null && !cart.isEmpty()) {
+            svCart.post(new Runnable() {
+                @Override public void run() { svCart.fullScroll(View.FOCUS_DOWN); }
+            });
+        }
+    }
+
+    private OrderRecord getLatestValidOrder() {
+        for (OrderRecord o : ordersHistory) {
+            if (!o.voided) return o;
+        }
+        return null;
+    }
+
+    private void refreshPreviewSidebarUI(int totalQty) {
+        if (llPreviewList == null || tvPreviewCount == null || tvPreviewTotal == null) return;
+        tvPreviewCount.setText(totalQty + " 份");
+        tvPreviewTotal.setText((orderDiscount > 0 ? "折 -$" + orderDiscount + " ｜ " : "") + "合計 $" + getCartGrandTotal());
+        if (!orderPreviewSidebarEnabled) return;
+        populatePreviewItems(llPreviewList, true);
+        if (svPreview != null && !cart.isEmpty()) {
+            svPreview.post(new Runnable() {
+                @Override public void run() { svPreview.fullScroll(View.FOCUS_DOWN); }
+            });
+        }
+    }
+
+    private void populatePreviewItems(LinearLayout targetList, boolean highlightLast) {
+        targetList.removeAllViews();
+        if (cart.isEmpty()) {
+            TextView tvEmpty = new TextView(this);
+            tvEmpty.setText("尚無已點餐點\n\n點選左側品項後，此處會即時條列品項與甜度/冰量/加料等附加條件，方便與客人核對。");
+            tvEmpty.setTextColor(Color.parseColor("#64748B"));
+            tvEmpty.setTextSize(12);
+            tvEmpty.setPadding(dp(6), dp(20), dp(6), dp(8));
+            targetList.addView(tvEmpty);
+            return;
+        }
+
+        for (int i = 0; i < cart.size(); i++) {
+            CartItem ci = cart.get(i);
+            boolean isLatest = highlightLast && (i == cart.size() - 1);
+            LinearLayout itemCard = new LinearLayout(this);
+            itemCard.setOrientation(LinearLayout.VERTICAL);
+            itemCard.setBackground(roundBg(
+                Color.parseColor("#131C31"),
+                Color.parseColor(isLatest ? "#38BDF8" : "#1E293B"),
+                isLatest ? 2 : 1, 6));
+            itemCard.setPadding(dp(7), dp(5), dp(7), dp(5));
+            LinearLayout.LayoutParams lpCard = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lpCard.bottomMargin = dp(5);
+            itemCard.setLayoutParams(lpCard);
+
+            LinearLayout head = new LinearLayout(this);
+            head.setOrientation(LinearLayout.HORIZONTAL);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+
+            TextView tvItemName = new TextView(this);
+            tvItemName.setText((i + 1) + ". " + ci.menu.name + " ×" + ci.qty);
+            tvItemName.setTextColor(Color.WHITE);
+            tvItemName.setTextSize(13);
+            tvItemName.setTypeface(null, Typeface.BOLD);
+            head.addView(tvItemName, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView tvSub = new TextView(this);
+            tvSub.setText("$" + ci.getSubTotal());
+            tvSub.setTextColor(Color.parseColor("#FCD34D"));
+            tvSub.setTextSize(13);
+            tvSub.setTypeface(null, Typeface.BOLD);
+            head.addView(tvSub);
+            itemCard.addView(head);
+
+            String modSummary = ci.getModSummary();
+            if (!"標準".equals(modSummary)) {
+                TextView tvMod = new TextView(this);
+                tvMod.setText("  • " + modSummary.replace(" / ", "\n  • "));
+                tvMod.setTextColor(Color.parseColor("#93C5FD"));
+                tvMod.setTextSize(11);
+                tvMod.setPadding(0, dp(2), 0, 0);
+                itemCard.addView(tvMod);
+            }
+            targetList.addView(itemCard);
+        }
+    }
+
+    private void showCustomerOrderConfirmDialog(final OrderRecord order) {
+        if (order == null) return;
+        StringBuilder sb = new StringBuilder();
+        sb.append("取餐號：").append(order.callNum)
+            .append("   [").append(order.orderType).append("]   ").append(order.time).append("\n");
+        sb.append("────────────────────────\n");
+        int totalQty = 0;
+        for (int i = 0; i < order.items.size(); i++) {
+            CartItem ci = order.items.get(i);
+            totalQty += ci.qty;
+            sb.append(i + 1).append(". ").append(ci.menu.name)
+                .append(" ×").append(ci.qty)
+                .append("    $").append(ci.getSubTotal()).append("\n");
+            String mod = ci.getModSummary();
+            if (!"標準".equals(mod)) {
+                sb.append("     └ ").append(mod).append("\n");
+            }
+        }
+        sb.append("────────────────────────\n");
+        sb.append("共 ").append(totalQty).append(" 份");
+        if (order.orderDiscount > 0) {
+            sb.append(" ｜ 整單折讓：-$").append(order.orderDiscount);
+        }
+        sb.append("\n應收總額：$").append(order.total)
+            .append("（").append(order.paymentMethod).append("）\n");
+        if ("現金".equals(order.paymentMethod) && order.cashReceived > 0) {
+            sb.append("實收：$").append(order.cashReceived)
+                .append(" ｜ 找零：$").append(order.cashChange).append("\n");
+        }
+
+        TextView tv = new TextView(this);
+        tv.setText(sb.toString());
+        tv.setTextSize(16);
+        tv.setTextColor(Color.parseColor("#F8FAFC"));
+        tv.setBackgroundColor(Color.parseColor("#0F172A"));
+        tv.setPadding(dp(18), dp(14), dp(18), dp(14));
+        tv.setLineSpacing(dp(4), 1.0f);
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(tv);
+
+        new AlertDialog.Builder(this)
+            .setTitle("🧾 客人訂單確認（" + order.callNum + "）")
+            .setView(sv)
+            .setPositiveButton("確認關閉", null)
+            .setNeutralButton("🧾 補印收據", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int w) {
+                    OrderRecord copy = copyOrderForSinglePrint(order, true, false);
+                    PosPrintEngine.printOrderAsync(copy, receiptIp, receiptPort, receiptWidthMm,
+                        labelIp, labelPort, labelProtocol, new PosPrintEngine.PrintCallback() {
+                            @Override public void onComplete(boolean ok, String msg) {
+                                Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show();
+                            }
+                        });
+                }
+            })
+            .show();
     }
 
     // ==================== MODIFIER & UPGRADE DIALOG (全展開網格 + 隨餐換購全飲品 + 即時試算) ====================
@@ -1779,7 +2227,7 @@ public class MainActivity extends Activity {
         dialogRoot.addView(headerBar, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(46)));
 
-        // 2. 中間捲動內容區（使用 layout_weight = 1f 自動撐滿頂部與底部之間，並加足底部留白確保滑到底完整顯示）
+        // 2. 中間捲動內容區（開啟右側預覽欄時，點菜過程中於右側同步顯示目前已點明細）
         ScrollView sv = new ScrollView(this);
         sv.setFillViewport(true);
         LinearLayout body = new LinearLayout(this);
@@ -1787,8 +2235,44 @@ public class MainActivity extends Activity {
         body.setPadding(dp(14), dp(8), dp(14), dp(28));
         sv.addView(body, new ScrollView.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        dialogRoot.addView(sv, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        if (orderPreviewSidebarEnabled) {
+            LinearLayout splitContent = new LinearLayout(this);
+            splitContent.setOrientation(LinearLayout.HORIZONTAL);
+            splitContent.addView(sv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.70f));
+
+            LinearLayout dlgSide = new LinearLayout(this);
+            dlgSide.setOrientation(LinearLayout.VERTICAL);
+            dlgSide.setBackgroundColor(Color.parseColor("#0B1324"));
+            dlgSide.setPadding(dp(8), dp(8), dp(8), dp(8));
+
+            int curTotalQty = 0;
+            for (CartItem item : cart) curTotalQty += item.qty;
+            TextView tvSideTitle = new TextView(this);
+            tvSideTitle.setText("👀 目前已點 (" + curTotalQty + " 份｜$" + getCartGrandTotal() + ")");
+            tvSideTitle.setTextColor(Color.parseColor("#38BDF8"));
+            tvSideTitle.setTextSize(13);
+            tvSideTitle.setTypeface(null, Typeface.BOLD);
+            tvSideTitle.setPadding(0, 0, 0, dp(6));
+            dlgSide.addView(tvSideTitle);
+
+            final ScrollView svDlgSide = new ScrollView(this);
+            LinearLayout llDlgSideList = new LinearLayout(this);
+            llDlgSideList.setOrientation(LinearLayout.VERTICAL);
+            populatePreviewItems(llDlgSideList, true);
+            svDlgSide.addView(llDlgSideList);
+            dlgSide.addView(svDlgSide, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            svDlgSide.post(new Runnable() {
+                @Override public void run() { svDlgSide.fullScroll(View.FOCUS_DOWN); }
+            });
+
+            splitContent.addView(dlgSide, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.30f));
+            dialogRoot.addView(splitContent, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        } else {
+            dialogRoot.addView(sv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        }
 
         // 3. 固定底部確認列（含即時價格預覽）
         LinearLayout footerBar = new LinearLayout(this);
@@ -2235,6 +2719,7 @@ public class MainActivity extends Activity {
             "折讓 $10",
             "折讓 $30",
             "折讓 $50",
+            "✏️ 自訂輸入折扣金額...",
             "🎁 整單招待 (折讓 $" + totalBefore + ")",
             "清除整單折扣 ($0)"
         };
@@ -2242,12 +2727,16 @@ public class MainActivity extends Activity {
             .setTitle("✂️ 選擇整單折扣 / 招待")
             .setItems(opts, new DialogInterface.OnClickListener() {
                 @Override public void onClick(DialogInterface dialog, int which) {
+                    if (which == 5) {
+                        showCustomOrderDiscountInput(totalBefore);
+                        return;
+                    }
                     if (which == 0) orderDiscount = Math.round(totalBefore * 0.1f);
                     else if (which == 1) orderDiscount = Math.round(totalBefore * 0.15f);
                     else if (which == 2) orderDiscount = 10;
                     else if (which == 3) orderDiscount = 30;
                     else if (which == 4) orderDiscount = 50;
-                    else if (which == 5) orderDiscount = totalBefore;
+                    else if (which == 6) orderDiscount = totalBefore;
                     else orderDiscount = 0;
                     if (orderDiscount > 0 && (auditLogEnabled || staffModeEnabled)) {
                         dbHelper.insertAuditLog(
@@ -2255,6 +2744,124 @@ public class MainActivity extends Activity {
                             "ORDER_DISCOUNT", "購物車折扣", "折讓 -$" + orderDiscount);
                     }
                     refreshCartUI();
+                }
+            })
+            .show();
+    }
+
+    private void showCustomOrderDiscountInput(final int totalBefore) {
+        final EditText etAmt = new EditText(this);
+        etAmt.setInputType(InputType.TYPE_CLASS_NUMBER);
+        etAmt.setHint("輸入折扣金額 (0 ~ " + totalBefore + ")");
+        if (orderDiscount > 0) etAmt.setText(String.valueOf(orderDiscount));
+        etAmt.setTextSize(18);
+        etAmt.setPadding(dp(16), dp(12), dp(16), dp(12));
+
+        new AlertDialog.Builder(this)
+            .setTitle("✏️ 自訂整單折扣金額（上限 $" + totalBefore + "）")
+            .setView(etAmt)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("套用折扣", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int w) {
+                    String s = etAmt.getText().toString().trim();
+                    int val = 0;
+                    try { val = Integer.parseInt(s); } catch (Exception ignored) {}
+                    if (val < 0) val = 0;
+                    if (val > totalBefore) val = totalBefore;
+                    orderDiscount = val;
+                    if (orderDiscount > 0 && (auditLogEnabled || staffModeEnabled)) {
+                        dbHelper.insertAuditLog(
+                            staffModeEnabled ? currentStaffName : "店長",
+                            "ORDER_DISCOUNT", "自訂折扣", "折讓 -$" + orderDiscount);
+                    }
+                    refreshCartUI();
+                }
+            })
+            .show();
+    }
+
+    private void showCustomItemDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(Color.parseColor("#1E293B"));
+        box.setPadding(dp(16), dp(12), dp(16), dp(12));
+
+        final EditText etName = new EditText(this);
+        etName.setHint("輸入品項名稱 (例如: 特殊客製加料 / 保冷袋)");
+        etName.setTextColor(Color.WHITE);
+        etName.setHintTextColor(Color.parseColor("#94A3B8"));
+        etName.setTextSize(15);
+        box.addView(etName);
+
+        LinearLayout numRow = new LinearLayout(this);
+        numRow.setOrientation(LinearLayout.HORIZONTAL);
+        numRow.setPadding(0, dp(8), 0, dp(4));
+
+        final EditText etPrice = new EditText(this);
+        etPrice.setInputType(InputType.TYPE_CLASS_NUMBER);
+        etPrice.setHint("單價 $");
+        etPrice.setTextColor(Color.parseColor("#FCD34D"));
+        etPrice.setHintTextColor(Color.parseColor("#94A3B8"));
+        etPrice.setTextSize(16);
+        numRow.addView(etPrice, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final EditText etQty = new EditText(this);
+        etQty.setInputType(InputType.TYPE_CLASS_NUMBER);
+        etQty.setHint("數量");
+        etQty.setText("1");
+        etQty.setTextColor(Color.WHITE);
+        etQty.setHintTextColor(Color.parseColor("#94A3B8"));
+        etQty.setTextSize(16);
+        LinearLayout.LayoutParams lpQty = new LinearLayout.LayoutParams(dp(90), ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpQty.leftMargin = dp(8);
+        numRow.addView(etQty, lpQty);
+        box.addView(numRow);
+
+        final EditText etNote = new EditText(this);
+        etNote.setHint("備註說明 (選填)");
+        etNote.setTextColor(Color.WHITE);
+        etNote.setHintTextColor(Color.parseColor("#94A3B8"));
+        etNote.setTextSize(13);
+        box.addView(etNote);
+
+        final CheckBox cbPrintLbl = new CheckBox(this);
+        cbPrintLbl.setText("🏷️ 此品項需印製貼紙");
+        cbPrintLbl.setTextColor(Color.WHITE);
+        cbPrintLbl.setChecked(false);
+        cbPrintLbl.setPadding(0, dp(6), 0, 0);
+        box.addView(cbPrintLbl);
+
+        new AlertDialog.Builder(this)
+            .setTitle("➕ 新增自訂品項 / 特殊酌收費用")
+            .setView(box)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("加入點菜單", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int w) {
+                    String name = etName.getText().toString().trim();
+                    if (name.isEmpty()) {
+                        Toast.makeText(MainActivity.this, "❌ 請輸入品項名稱", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    int price = -1;
+                    try { price = Integer.parseInt(etPrice.getText().toString().trim()); } catch (Exception ignored) {}
+                    if (price < 0) {
+                        Toast.makeText(MainActivity.this, "❌ 請輸入正確單價金額 (>= 0)", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    int qty = 1;
+                    try { qty = Math.max(1, Integer.parseInt(etQty.getText().toString().trim())); } catch (Exception ignored) {}
+
+                    MenuItem customMenu = new MenuItem(-((int) (System.currentTimeMillis() % 100000) + 1),
+                        "自訂品項", name, "臨時客製", price, false, false, false, false, false, null);
+                    CartItem ci = new CartItem();
+                    ci.menu = customMenu;
+                    ci.qty = qty;
+                    ci.note = etNote.getText().toString().trim();
+                    ci.printLabel = cbPrintLbl.isChecked();
+                    ci.manualLabelOverride = true;
+                    cart.add(ci);
+                    refreshCartUI();
+                    Toast.makeText(MainActivity.this, "✅ 已加入自訂品項：" + name + " ($" + price + " ×" + qty + ")", Toast.LENGTH_SHORT).show();
                 }
             })
             .show();
@@ -2348,15 +2955,22 @@ public class MainActivity extends Activity {
         editToolbar.addView(btnResetTables, lpTool);
         root.addView(editToolbar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // 統計今日各桌內用未作廢訂單金額 (供平面圖顯示「用餐中」狀態)
+        // 統計今日各桌內用未作廢且尚未清桌的訂單金額 (供平面圖顯示「用餐中」狀態)
         final Map<String, Integer> tableActiveAmount = new LinkedHashMap<>();
-        for (OrderRecord o : ordersHistory) {
-            if (!o.voided && o.orderType != null && o.orderType.startsWith("內用(") && o.orderType.endsWith(")")) {
-                String tName = o.orderType.substring(3, o.orderType.length() - 1);
-                int prev = tableActiveAmount.containsKey(tName) ? tableActiveAmount.get(tName) : 0;
-                tableActiveAmount.put(tName, prev + o.total);
+        final Runnable recomputeTableAmounts = new Runnable() {
+            @Override public void run() {
+                tableActiveAmount.clear();
+                for (OrderRecord o : ordersHistory) {
+                    if (!o.voided && !o.tableCleared && o.orderType != null
+                        && o.orderType.startsWith("內用(") && o.orderType.endsWith(")")) {
+                        String tName = o.orderType.substring(3, o.orderType.length() - 1);
+                        int prev = tableActiveAmount.containsKey(tName) ? tableActiveAmount.get(tName) : 0;
+                        tableActiveAmount.put(tName, prev + o.total);
+                    }
+                }
             }
-        }
+        };
+        recomputeTableAmounts.run();
 
         // 中間 5x4 餐廳平面圖網格區
         final LinearLayout mapGridContainer = new LinearLayout(this);
@@ -2463,16 +3077,31 @@ public class MainActivity extends Activity {
                                 cell.setOnClickListener(new View.OnClickListener() {
                                     @Override
                                     public void onClick(View v) {
-                                        currentOrderType = "內用";
-                                        currentTable = tName;
-                                        for (CartItem ci : cart) {
-                                            if (!ci.manualLabelOverride) {
-                                                ci.printLabel = shouldPrintLabelByDefault(ci.menu.isDrink, currentOrderType);
-                                            }
+                                        final int curAmt = tableActiveAmount.containsKey(tName) ? tableActiveAmount.get(tName) : 0;
+                                        if (curAmt > 0) {
+                                            String[] actions = {
+                                                "🍽️ 選此桌點餐 / 加點",
+                                                "🧹 客人已離席（清桌釋放 " + tName + "）"
+                                            };
+                                            new AlertDialog.Builder(MainActivity.this)
+                                                .setTitle("🪑 " + tName + "（用餐中 $" + curAmt + "）")
+                                                .setItems(actions, new DialogInterface.OnClickListener() {
+                                                    @Override public void onClick(DialogInterface d, int w) {
+                                                        if (w == 0) {
+                                                            selectDineInTableAndClose(tName, dialog);
+                                                        } else {
+                                                            clearTableOrders(tName);
+                                                            recomputeTableAmounts.run();
+                                                            run();
+                                                            Toast.makeText(MainActivity.this, "🧹 已清桌釋放【" + tName + "】！", Toast.LENGTH_SHORT).show();
+                                                        }
+                                                    }
+                                                })
+                                                .setNegativeButton("取消", null)
+                                                .show();
+                                        } else {
+                                            selectDineInTableAndClose(tName, dialog);
                                         }
-                                        refreshOrderTypeButtons();
-                                        refreshCartUI();
-                                        dialog.dismiss();
                                     }
                                 });
                             }
@@ -3158,22 +3787,33 @@ public class MainActivity extends Activity {
         LinearLayout actionRow = new LinearLayout(this);
         actionRow.setOrientation(LinearLayout.HORIZONTAL);
         Button btnBack = new Button(this);
-        btnBack.setText("❌ 返回修改");
+        btnBack.setText("❌ 返回");
         btnBack.setAllCaps(false);
         btnBack.setTextColor(Color.WHITE);
         btnBack.setBackground(roundBg(Color.parseColor("#475569"), 0, 0, 8));
 
+        Button btnHoldPending = new Button(this);
+        btnHoldPending.setText("⏳ 先出單(待結帳)");
+        btnHoldPending.setAllCaps(false);
+        btnHoldPending.setTextSize(13);
+        btnHoldPending.setTypeface(null, Typeface.BOLD);
+        btnHoldPending.setTextColor(Color.parseColor("#052E16"));
+        btnHoldPending.setBackground(roundBg(Color.parseColor("#F59E0B"), Color.parseColor("#FCD34D"), 1, 8));
+
         Button btnFinish = new Button(this);
-        btnFinish.setText("✅ 完成結帳 & 立即出單 ($" + due + ")");
+        btnFinish.setText("✅ 完成結帳 & 出單 ($" + due + ")");
         btnFinish.setAllCaps(false);
-        btnFinish.setTextSize(15);
+        btnFinish.setTextSize(14);
         btnFinish.setTypeface(null, Typeface.BOLD);
         btnFinish.setTextColor(Color.parseColor("#052E16"));
         btnFinish.setBackground(roundBg(Color.parseColor("#10B981"), Color.parseColor("#34D399"), 1, 8));
 
-        LinearLayout.LayoutParams lpBack = new LinearLayout.LayoutParams(dp(130), dp(44));
-        lpBack.rightMargin = dp(10);
+        LinearLayout.LayoutParams lpBack = new LinearLayout.LayoutParams(dp(95), dp(44));
+        lpBack.rightMargin = dp(8);
+        LinearLayout.LayoutParams lpPending = new LinearLayout.LayoutParams(dp(150), dp(44));
+        lpPending.rightMargin = dp(8);
         actionRow.addView(btnBack, lpBack);
+        actionRow.addView(btnHoldPending, lpPending);
         actionRow.addView(btnFinish, new LinearLayout.LayoutParams(0, dp(44), 1f));
         box.addView(actionRow);
 
@@ -3191,6 +3831,14 @@ public class MainActivity extends Activity {
 
         btnBack.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { dialog.dismiss(); }
+        });
+
+        btnHoldPending.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dialog.dismiss();
+                finalizeOrderCheckout(due, PAY_METHOD_PENDING, 0, "", TaiwanCommerceGateway.CARRIER_PAPER, "", "");
+                Toast.makeText(MainActivity.this, "⏳ 已先出單並保留為「待結帳」，客人到場後可至「當日訂單」收款！", Toast.LENGTH_LONG).show();
+            }
         });
 
         btnFinish.setOnClickListener(new View.OnClickListener() {
@@ -3382,7 +4030,8 @@ public class MainActivity extends Activity {
         orderDiscount = 0;
         refreshCartUI();
 
-        if (TaiwanCommerceGateway.invoiceCfg.enabled
+        if (!PAY_METHOD_PENDING.equals(payMethod)
+            && TaiwanCommerceGateway.invoiceCfg.enabled
             && (licenseState == null || licenseState.hasFeature(LicenseManager.FEATURE_EINVOICE))) {
             Toast.makeText(this, "🧾 正在開立電子發票並準備出單...", Toast.LENGTH_SHORT).show();
             TaiwanCommerceGateway.issueEinvoiceAsync(dbHelper, rec, new TaiwanCommerceGateway.InvoiceCallback() {
@@ -3408,10 +4057,17 @@ public class MainActivity extends Activity {
     }
 
     private void updateOrdersBadge() {
-        int valid = 0;
-        for (OrderRecord r : ordersHistory) if (!r.voided) valid++;
+        int valid = 0, pending = 0;
+        for (OrderRecord r : ordersHistory) {
+            if (!r.voided) {
+                valid++;
+                if (PAY_METHOD_PENDING.equals(r.paymentMethod)) pending++;
+            }
+        }
         if (btnTabOrders != null) {
-            btnTabOrders.setText("📋 當日訂單 (" + valid + ")");
+            btnTabOrders.setText(pending > 0
+                ? "📋 當日訂單 (" + valid + "｜⏳" + pending + ")"
+                : "📋 當日訂單 (" + valid + ")");
         }
     }
 
@@ -3552,13 +4208,37 @@ public class MainActivity extends Activity {
         viewOrders.removeAllViews();
         viewOrders.setPadding(dp(12), dp(12), dp(12), dp(12));
 
+        LinearLayout ordHeader = new LinearLayout(this);
+        ordHeader.setOrientation(LinearLayout.HORIZONTAL);
+        ordHeader.setGravity(Gravity.CENTER_VERTICAL);
+        ordHeader.setPadding(0, 0, 0, dp(8));
+
         TextView tvTitle = new TextView(this);
-        tvTitle.setText("📋 當日未關帳訂單紀錄（自動保存於本地 SQLite，可單獨補印收據/貼紙或作廢退單）");
+        tvTitle.setText("📋 當日未關帳訂單紀錄（可補印/退單/現場收款/合併結帳/標記出餐）");
         tvTitle.setTextColor(Color.WHITE);
-        tvTitle.setTextSize(15);
+        tvTitle.setTextSize(14);
         tvTitle.setTypeface(null, Typeface.BOLD);
-        tvTitle.setPadding(0, 0, 0, dp(8));
-        viewOrders.addView(tvTitle);
+        ordHeader.addView(tvTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        int pendingCount = 0;
+        for (OrderRecord r : ordersHistory) {
+            if (!r.voided && PAY_METHOD_PENDING.equals(r.paymentMethod)) pendingCount++;
+        }
+        if (pendingCount >= 2) {
+            Button btnMergePay = new Button(this);
+            btnMergePay.setText("🔗 合併結帳 (" + pendingCount + "筆待結)");
+            btnMergePay.setAllCaps(false);
+            btnMergePay.setTextSize(12);
+            btnMergePay.setTypeface(null, Typeface.BOLD);
+            btnMergePay.setTextColor(Color.parseColor("#052E16"));
+            btnMergePay.setBackground(roundBg(Color.parseColor("#F59E0B"), Color.parseColor("#FCD34D"), 1, 6));
+            btnMergePay.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { showMergeCheckoutDialog(); }
+            });
+            ordHeader.addView(btnMergePay, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)));
+        }
+        viewOrders.addView(ordHeader);
 
         ScrollView sv = new ScrollView(this);
         LinearLayout list = new LinearLayout(this);
@@ -3578,10 +4258,14 @@ public class MainActivity extends Activity {
 
         for (int i = 0; i < ordersHistory.size(); i++) {
             final OrderRecord o = ordersHistory.get(i);
+            final boolean isPendingPay = !o.voided && PAY_METHOD_PENDING.equals(o.paymentMethod);
             LinearLayout card = new LinearLayout(this);
             card.setOrientation(LinearLayout.HORIZONTAL);
             card.setGravity(Gravity.CENTER_VERTICAL);
-            card.setBackground(roundBg(Color.parseColor("#1E293B"), Color.parseColor("#475569"), 1, 8));
+            card.setBackground(roundBg(
+                Color.parseColor(isPendingPay ? "#2B2111" : "#1E293B"),
+                Color.parseColor(isPendingPay ? "#F59E0B" : "#475569"),
+                isPendingPay ? 2 : 1, 8));
             card.setPadding(dp(10), dp(8), dp(10), dp(8));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -3604,13 +4288,74 @@ public class MainActivity extends Activity {
             if (o.paymentTxId != null && !o.paymentTxId.isEmpty()) {
                 extraMeta.append(" ｜ 💳").append(o.paymentTxId);
             }
+            String statusTag = o.voided ? " (❌已作廢)" : (isPendingPay ? " (⏳待結帳/未付款)" : " (✅有效)");
             tvInfo.setText(o.callNum + " [" + o.orderType + "] " + o.time
                 + ((o.staffName != null && !o.staffName.isEmpty()) ? " 👤" + o.staffName : "")
-                + (o.voided ? " (❌已作廢)" : " (✅有效)")
+                + statusTag
                 + "\n" + desc.toString() + " ｜ " + o.paymentMethod + " $" + o.total + extraMeta.toString());
-            tvInfo.setTextColor(o.voided ? Color.parseColor("#EF4444") : Color.WHITE);
+            tvInfo.setTextColor(o.voided ? Color.parseColor("#EF4444")
+                : (isPendingPay ? Color.parseColor("#FDE68A") : Color.WHITE));
             tvInfo.setTextSize(13);
             card.addView(tvInfo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            if (!o.voided) {
+                Button btnServeToggle = new Button(this);
+                btnServeToggle.setText(o.kitchenServed ? "✅ 已出完" : "🍳 出餐中");
+                btnServeToggle.setAllCaps(false);
+                btnServeToggle.setTextSize(11);
+                btnServeToggle.setTextColor(Color.WHITE);
+                btnServeToggle.setBackground(roundBg(
+                    Color.parseColor(o.kitchenServed ? "#0F766E" : "#475569"), 0, 0, 6));
+                btnServeToggle.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        o.kitchenServed = !o.kitchenServed;
+                        saveOrderRuntimeFlags();
+                        rebuildOrdersTab();
+                    }
+                });
+                LinearLayout.LayoutParams lpSrv = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lpSrv.rightMargin = dp(4);
+                card.addView(btnServeToggle, lpSrv);
+
+                if (o.orderType != null && o.orderType.startsWith("內用(") && !o.tableCleared) {
+                    Button btnClearTbl = new Button(this);
+                    btnClearTbl.setText("🧹 清桌");
+                    btnClearTbl.setAllCaps(false);
+                    btnClearTbl.setTextSize(11);
+                    btnClearTbl.setTextColor(Color.parseColor("#E0F2FE"));
+                    btnClearTbl.setBackground(roundBg(Color.parseColor("#1D4ED8"), 0, 0, 6));
+                    btnClearTbl.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            o.tableCleared = true;
+                            saveOrderRuntimeFlags();
+                            rebuildOrdersTab();
+                            Toast.makeText(MainActivity.this, "🧹 已釋放 " + o.orderType + " 桌號", Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                    LinearLayout.LayoutParams lpClr = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    lpClr.rightMargin = dp(4);
+                    card.addView(btnClearTbl, lpClr);
+                }
+            }
+
+            if (isPendingPay) {
+                Button btnSettle = new Button(this);
+                btnSettle.setText("💰 現場收款");
+                btnSettle.setAllCaps(false);
+                btnSettle.setTextSize(12);
+                btnSettle.setTypeface(null, Typeface.BOLD);
+                btnSettle.setTextColor(Color.parseColor("#052E16"));
+                btnSettle.setBackground(roundBg(Color.parseColor("#10B981"), 0, 0, 6));
+                btnSettle.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { showSettlePendingOrderDialog(o); }
+                });
+                LinearLayout.LayoutParams lpSettle = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lpSettle.rightMargin = dp(4);
+                card.addView(btnSettle, lpSettle);
+            }
 
             Button btnPreview = new Button(this);
             btnPreview.setText("👁️ 預覽");
@@ -3678,6 +4423,22 @@ public class MainActivity extends Activity {
             lpRL.leftMargin = dp(4);
             card.addView(btnReprintLbl, lpRL);
 
+            Button btnCopyToCart = new Button(this);
+            btnCopyToCart.setText("📋 複製回點菜單");
+            btnCopyToCart.setAllCaps(false);
+            btnCopyToCart.setTextSize(12);
+            btnCopyToCart.setTextColor(Color.WHITE);
+            btnCopyToCart.setBackground(roundBg(Color.parseColor("#2563EB"), 0, 0, 6));
+            btnCopyToCart.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    copyOrderToCartWithGuard(o);
+                }
+            });
+            LinearLayout.LayoutParams lpCopy = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lpCopy.leftMargin = dp(4);
+            card.addView(btnCopyToCart, lpCopy);
+
             if (!o.voided) {
                 Button btnVoid = new Button(this);
                 btnVoid.setText("作廢退單");
@@ -3689,26 +4450,25 @@ public class MainActivity extends Activity {
                     @Override public void onClick(View v) {
                         authorizeAction("作廢退單 (" + o.callNum + ")", true, new Runnable() {
                             @Override public void run() {
-                                o.voided = true;
-                                if (o.dbId > 0) dbHelper.markOrderVoided(o.dbId, true);
-                                if (o.invoiceNo != null && !o.invoiceNo.isEmpty() && !"VOIDED".equals(o.invoiceStatus)) {
-                                    TaiwanCommerceGateway.voidEinvoiceAsync(o, new TaiwanCommerceGateway.InvoiceCallback() {
-                                        @Override public void onResult(TaiwanCommerceGateway.InvoiceResult res) {
-                                            o.invoiceStatus = res.status;
-                                            dbHelper.updateOrderInvoice(o);
-                                            Toast.makeText(MainActivity.this, res.message, Toast.LENGTH_LONG).show();
-                                            rebuildOrdersTab();
+                                new AlertDialog.Builder(MainActivity.this)
+                                    .setTitle("⚠️ 確認作廢退單？")
+                                    .setMessage("單號：" + o.callNum + "（" + o.orderType + "）\n"
+                                        + "金額：$" + o.total + "（" + o.paymentMethod + "）\n\n"
+                                        + "作廢後此筆訂單將不計入今日營業額。\n"
+                                        + "若僅是不小心按錯或需修改品項，可選擇「作廢並複製回點菜單」。")
+                                    .setPositiveButton("確認作廢", new DialogInterface.OnClickListener() {
+                                        @Override public void onClick(DialogInterface d, int w) {
+                                            performVoidOrder(o);
                                         }
-                                    });
-                                }
-                                if (auditLogEnabled || staffModeEnabled) {
-                                    dbHelper.insertAuditLog(
-                                        staffModeEnabled ? currentStaffName : "店長",
-                                        "VOID_ORDER", o.callNum,
-                                        "作廢退單 $" + o.total + " (" + o.paymentMethod + ")");
-                                }
-                                updateOrdersBadge();
-                                rebuildOrdersTab();
+                                    })
+                                    .setNeutralButton("作廢並複製回點菜單", new DialogInterface.OnClickListener() {
+                                        @Override public void onClick(DialogInterface d, int w) {
+                                            performVoidOrder(o);
+                                            copyOrderToCartWithGuard(o);
+                                        }
+                                    })
+                                    .setNegativeButton("取消", null)
+                                    .show();
                             }
                         });
                     }
@@ -3720,6 +4480,357 @@ public class MainActivity extends Activity {
             }
             list.addView(card);
         }
+    }
+
+    private void performVoidOrder(final OrderRecord o) {
+        o.voided = true;
+        if (o.dbId > 0) dbHelper.markOrderVoided(o.dbId, true);
+        if (o.invoiceNo != null && !o.invoiceNo.isEmpty() && !"VOIDED".equals(o.invoiceStatus)) {
+            TaiwanCommerceGateway.voidEinvoiceAsync(o, new TaiwanCommerceGateway.InvoiceCallback() {
+                @Override public void onResult(TaiwanCommerceGateway.InvoiceResult res) {
+                    o.invoiceStatus = res.status;
+                    dbHelper.updateOrderInvoice(o);
+                    Toast.makeText(MainActivity.this, res.message, Toast.LENGTH_LONG).show();
+                    rebuildOrdersTab();
+                }
+            });
+        }
+        if (auditLogEnabled || staffModeEnabled) {
+            dbHelper.insertAuditLog(
+                staffModeEnabled ? currentStaffName : "店長",
+                "VOID_ORDER", o.callNum,
+                "作廢退單 $" + o.total + " (" + o.paymentMethod + ")");
+        }
+        updateOrdersBadge();
+        rebuildOrdersTab();
+    }
+
+    private void copyOrderToCartWithGuard(final OrderRecord src) {
+        if (src == null || src.items == null || src.items.isEmpty()) {
+            Toast.makeText(this, "此訂單沒有可複製的品項", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!cart.isEmpty()) {
+            new AlertDialog.Builder(this)
+                .setTitle("覆蓋目前點菜單？")
+                .setMessage("點菜單目前尚有 " + cart.size() + " 項未結帳餐點，是否清空並載入訂單 " + src.callNum + " 的品項？")
+                .setPositiveButton("覆蓋並載入", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        applyOrderToCart(src);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+        } else {
+            applyOrderToCart(src);
+        }
+    }
+
+    private void showSettlePendingOrderDialog(final OrderRecord o) {
+        if (o == null || o.voided) return;
+        final int due = o.total;
+        final String[] payMethods = {"現金", "信用卡", "LINE Pay", "街口支付", "TWQR 掃碼", "UberEats", "Foodpanda"};
+        final String[] selPay = {"現金"};
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(Color.parseColor("#1E293B"));
+        box.setPadding(dp(16), dp(12), dp(16), dp(12));
+
+        int gridW = (int) (getResources().getDisplayMetrics().widthPixels * 0.72f) - dp(40);
+        addSectionHeader(box, "1. 選擇現場付款方式：");
+        addGridSingleSelect(box, payMethods, selPay, 4, gridW, null);
+
+        addSectionHeader(box, "2. 應收金額：$" + due);
+        final EditText etCash = new EditText(this);
+        etCash.setInputType(InputType.TYPE_CLASS_NUMBER);
+        etCash.setText(String.valueOf(due));
+        etCash.setTextColor(Color.parseColor("#FCD34D"));
+        etCash.setTextSize(18);
+        box.addView(etCash);
+
+        final TextView tvChange = new TextView(this);
+        tvChange.setText("找零：$0");
+        tvChange.setTextColor(Color.parseColor("#6EE7B7"));
+        tvChange.setTextSize(16);
+        tvChange.setTypeface(null, Typeface.BOLD);
+        box.addView(tvChange);
+
+        LinearLayout quickCashRow = new LinearLayout(this);
+        quickCashRow.setOrientation(LinearLayout.HORIZONTAL);
+        int[] bills = {due, 100, 200, 500, 1000};
+        for (final int bVal : bills) {
+            Button qb = new Button(this);
+            qb.setText(bVal == due ? "剛好($" + due + ")" : "$" + bVal);
+            qb.setTextSize(12);
+            qb.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    etCash.setText(String.valueOf(bVal));
+                    tvChange.setText("找零：$" + Math.max(0, bVal - due));
+                }
+            });
+            quickCashRow.addView(qb, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        box.addView(quickCashRow);
+
+        final CheckBox cbReprintPaid = new CheckBox(this);
+        cbReprintPaid.setText("🧾 收款後補印正式收據（現金自動彈開錢箱）");
+        cbReprintPaid.setTextColor(Color.WHITE);
+        cbReprintPaid.setChecked(true);
+        cbReprintPaid.setPadding(0, dp(8), 0, 0);
+        box.addView(cbReprintPaid);
+
+        final CheckBox cbClearAfterPay = new CheckBox(this);
+        cbClearAfterPay.setText("🧹 收款後自動清桌（釋放該桌號供下一組客人使用）");
+        cbClearAfterPay.setTextColor(Color.parseColor("#93C5FD"));
+        cbClearAfterPay.setChecked(true);
+        box.addView(cbClearAfterPay);
+
+        new AlertDialog.Builder(this)
+            .setTitle("💰 現場收款結帳｜" + o.callNum + " (" + o.orderType + ")")
+            .setView(box)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("✅ 確認收款 ($" + due + ")", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int w) {
+                    int cashRec = due;
+                    try { cashRec = Integer.parseInt(etCash.getText().toString().trim()); } catch (Exception ignored) {}
+                    o.paymentMethod = selPay[0];
+                    o.cashReceived = "現金".equals(selPay[0]) ? cashRec : due;
+                    o.cashChange = "現金".equals(selPay[0]) ? Math.max(0, cashRec - due) : 0;
+                    o.triggerCashDrawer = PosPrintEngine.autoOpenCashDrawerOnCash
+                        && "現金".equals(o.paymentMethod)
+                        && (licenseState == null || licenseState.hasFeature(LicenseManager.FEATURE_CASH_DRAWER));
+                    if (cbClearAfterPay.isChecked()) {
+                        o.tableCleared = true;
+                        saveOrderRuntimeFlags();
+                    }
+                    dbHelper.updateOrderPayment(o);
+                    updateOrdersBadge();
+                    rebuildOrdersTab();
+                    refreshCartUI();
+
+                    if (TaiwanCommerceGateway.invoiceCfg.enabled
+                        && (o.invoiceNo == null || o.invoiceNo.isEmpty())
+                        && (licenseState == null || licenseState.hasFeature(LicenseManager.FEATURE_EINVOICE))) {
+                        TaiwanCommerceGateway.issueEinvoiceAsync(dbHelper, o, new TaiwanCommerceGateway.InvoiceCallback() {
+                            @Override public void onResult(TaiwanCommerceGateway.InvoiceResult res) {
+                                if (res.success) {
+                                    o.invoiceNo = res.invoiceNo;
+                                    o.invoicePeriod = res.period;
+                                    o.invoiceRandom = res.randomCode;
+                                    o.invoiceQrLeft = res.qrLeft;
+                                    o.invoiceQrRight = res.qrRight;
+                                }
+                                o.invoiceStatus = res.status;
+                                dbHelper.updateOrderInvoice(o);
+                                rebuildOrdersTab();
+                            }
+                        });
+                    }
+                    if (cbReprintPaid.isChecked()) {
+                        OrderRecord copy = copyOrderForSinglePrint(o, true, false);
+                        copy.triggerCashDrawer = o.triggerCashDrawer;
+                        PosPrintEngine.printOrderAsync(copy, receiptIp, receiptPort, receiptWidthMm,
+                            labelIp, labelPort, labelProtocol, new PosPrintEngine.PrintCallback() {
+                                @Override public void onComplete(boolean ok, String msg) {
+                                    Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show();
+                                }
+                            });
+                    } else if (o.triggerCashDrawer) {
+                        PosPrintEngine.openCashDrawerAsync(receiptIp, receiptPort, null);
+                    }
+                    Toast.makeText(MainActivity.this, "✅ " + o.callNum + " 已完成現場收款 (" + o.paymentMethod + " $" + due + ")", Toast.LENGTH_LONG).show();
+                }
+            })
+            .show();
+    }
+
+    private void showMergeCheckoutDialog() {
+        final List<OrderRecord> pendingList = new ArrayList<>();
+        for (OrderRecord o : ordersHistory) {
+            if (!o.voided && PAY_METHOD_PENDING.equals(o.paymentMethod)) pendingList.add(o);
+        }
+        if (pendingList.size() < 2) {
+            Toast.makeText(this, "目前待結帳訂單不足 2 筆", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(Color.parseColor("#1E293B"));
+        box.setPadding(dp(14), dp(10), dp(14), dp(10));
+
+        addSectionHeader(box, "1. 勾選要合併結帳的訂單 / 桌次：");
+        final List<CheckBox> cbs = new ArrayList<>();
+        final TextView tvMergeSum = new TextView(this);
+        tvMergeSum.setTextColor(Color.parseColor("#FCD34D"));
+        tvMergeSum.setTextSize(17);
+        tvMergeSum.setTypeface(null, Typeface.BOLD);
+
+        final Runnable updateSum = new Runnable() {
+            @Override public void run() {
+                int sum = 0, cnt = 0;
+                for (int i = 0; i < pendingList.size(); i++) {
+                    if (cbs.get(i).isChecked()) {
+                        sum += pendingList.get(i).total;
+                        cnt++;
+                    }
+                }
+                tvMergeSum.setText("已選 " + cnt + " 筆 ｜ 合併應收總額：$" + sum);
+            }
+        };
+
+        ScrollView svList = new ScrollView(this);
+        LinearLayout llOpts = new LinearLayout(this);
+        llOpts.setOrientation(LinearLayout.VERTICAL);
+        for (int i = 0; i < pendingList.size(); i++) {
+            OrderRecord o = pendingList.get(i);
+            CheckBox cb = new CheckBox(this);
+            cb.setText(o.callNum + " [" + o.orderType + "] " + o.time + " — $" + o.total);
+            cb.setTextColor(Color.WHITE);
+            cb.setTextSize(14);
+            cb.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                @Override public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                    updateSum.run();
+                }
+            });
+            cbs.add(cb);
+            llOpts.addView(cb);
+        }
+        svList.addView(llOpts);
+        box.addView(svList, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(160)));
+        updateSum.run();
+        box.addView(tvMergeSum);
+
+        final String[] payMethods = {"現金", "信用卡", "LINE Pay", "街口支付", "TWQR 掃碼"};
+        final String[] selPay = {"現金"};
+        int gridW = (int) (getResources().getDisplayMetrics().widthPixels * 0.72f) - dp(40);
+        addSectionHeader(box, "2. 選擇合併付款方式：");
+        addGridSingleSelect(box, payMethods, selPay, 5, gridW, null);
+
+        final EditText etCash = new EditText(this);
+        etCash.setInputType(InputType.TYPE_CLASS_NUMBER);
+        etCash.setHint("現金實收金額 (留空代表剛好)");
+        etCash.setTextColor(Color.parseColor("#FCD34D"));
+        etCash.setHintTextColor(Color.parseColor("#94A3B8"));
+        box.addView(etCash);
+
+        final CheckBox cbPrintMerge = new CheckBox(this);
+        cbPrintMerge.setText("🧾 列印合併結帳總收據（現金自動彈開錢箱）");
+        cbPrintMerge.setTextColor(Color.WHITE);
+        cbPrintMerge.setChecked(true);
+        box.addView(cbPrintMerge);
+
+        final CheckBox cbClearMerge = new CheckBox(this);
+        cbClearMerge.setText("🧹 結帳後自動清桌釋放相關桌號");
+        cbClearMerge.setTextColor(Color.parseColor("#93C5FD"));
+        cbClearMerge.setChecked(true);
+        box.addView(cbClearMerge);
+
+        new AlertDialog.Builder(this)
+            .setTitle("🔗 多單 / 多桌次合併結帳")
+            .setView(box)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("💰 確認合併收款", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int w) {
+                    List<OrderRecord> selected = new ArrayList<>();
+                    int totalDue = 0;
+                    for (int i = 0; i < pendingList.size(); i++) {
+                        if (cbs.get(i).isChecked()) {
+                            selected.add(pendingList.get(i));
+                            totalDue += pendingList.get(i).total;
+                        }
+                    }
+                    if (selected.isEmpty()) {
+                        Toast.makeText(MainActivity.this, "❌ 請至少勾選 1 筆訂單", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    int cashRec = totalDue;
+                    try {
+                        String s = etCash.getText().toString().trim();
+                        if (!s.isEmpty()) cashRec = Integer.parseInt(s);
+                    } catch (Exception ignored) {}
+                    int change = "現金".equals(selPay[0]) ? Math.max(0, cashRec - totalDue) : 0;
+
+                    OrderRecord combinedReceipt = new OrderRecord();
+                    StringBuilder nums = new StringBuilder();
+                    for (int i = 0; i < selected.size(); i++) {
+                        OrderRecord o = selected.get(i);
+                        if (i > 0) nums.append("+");
+                        nums.append(o.callNum);
+                        o.paymentMethod = selPay[0];
+                        o.cashReceived = (i == 0 && "現金".equals(selPay[0])) ? cashRec : o.total;
+                        o.cashChange = (i == 0) ? change : 0;
+                        if (cbClearMerge.isChecked()) o.tableCleared = true;
+                        dbHelper.updateOrderPayment(o);
+                        combinedReceipt.items.addAll(o.items);
+                        combinedReceipt.orderDiscount += o.orderDiscount;
+                    }
+                    if (cbClearMerge.isChecked()) saveOrderRuntimeFlags();
+
+                    combinedReceipt.callNum = "併單:" + nums.toString();
+                    combinedReceipt.time = new SimpleDateFormat("HH:mm", Locale.TAIWAN).format(new Date());
+                    combinedReceipt.orderType = "合併結帳(" + selected.size() + "單)";
+                    combinedReceipt.total = totalDue;
+                    combinedReceipt.paymentMethod = selPay[0];
+                    combinedReceipt.cashReceived = "現金".equals(selPay[0]) ? cashRec : totalDue;
+                    combinedReceipt.cashChange = change;
+                    combinedReceipt.printReceipt = cbPrintMerge.isChecked();
+                    combinedReceipt.triggerCashDrawer = PosPrintEngine.autoOpenCashDrawerOnCash
+                        && "現金".equals(selPay[0])
+                        && (licenseState == null || licenseState.hasFeature(LicenseManager.FEATURE_CASH_DRAWER));
+
+                    updateOrdersBadge();
+                    rebuildOrdersTab();
+                    refreshCartUI();
+
+                    if (cbPrintMerge.isChecked()) {
+                        PosPrintEngine.printOrderAsync(combinedReceipt, receiptIp, receiptPort, receiptWidthMm,
+                            labelIp, labelPort, labelProtocol, new PosPrintEngine.PrintCallback() {
+                                @Override public void onComplete(boolean ok, String msg) {
+                                    Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show();
+                                }
+                            });
+                    } else if (combinedReceipt.triggerCashDrawer) {
+                        PosPrintEngine.openCashDrawerAsync(receiptIp, receiptPort, null);
+                    }
+                    Toast.makeText(MainActivity.this,
+                        "✅ 已合併結帳 " + selected.size() + " 筆（總額 $" + totalDue + "｜找零 $" + change + "）",
+                        Toast.LENGTH_LONG).show();
+                }
+            })
+            .show();
+    }
+
+    private void applyOrderToCart(OrderRecord src) {
+        cart.clear();
+        for (CartItem ci : src.items) {
+            CartItem copy = new CartItem();
+            copy.menu = ci.menu;
+            copy.qty = ci.qty;
+            copy.selectedChoice = ci.selectedChoice;
+            copy.drinkSweet = ci.drinkSweet;
+            copy.drinkIce = ci.drinkIce;
+            copy.mealDrinkName = ci.mealDrinkName;
+            copy.mealDrinkDiff = ci.mealDrinkDiff;
+            copy.mealDrinkSweet = ci.mealDrinkSweet;
+            copy.mealDrinkIce = ci.mealDrinkIce;
+            copy.addons = new ArrayList<>();
+            if (ci.addons != null) {
+                for (AddonOption a : ci.addons) copy.addons.add(new AddonOption(a.name, a.price));
+            }
+            copy.itemDiscount = ci.itemDiscount;
+            copy.note = ci.note;
+            copy.printLabel = ci.printLabel;
+            copy.manualLabelOverride = ci.manualLabelOverride;
+            copy.printDrinkLabel = ci.printDrinkLabel;
+            copy.manualDrinkLabelOverride = ci.manualDrinkLabelOverride;
+            cart.add(copy);
+        }
+        orderDiscount = src.orderDiscount;
+        switchMainTab(0);
+        refreshCartUI();
+        Toast.makeText(this, "📋 已將 " + src.callNum + " 的品項複製回點菜單，可重新編輯或結帳", Toast.LENGTH_LONG).show();
     }
 
     private OrderRecord copyOrderForSinglePrint(OrderRecord src, boolean wantReceipt, boolean wantStickers) {
@@ -3757,24 +4868,42 @@ public class MainActivity extends Activity {
         return c;
     }
 
+    private String formatTopItemsSummary(Map<String, Integer> itemRank, int limit) {
+        List<Map.Entry<String, Integer>> top = PosPrintEngine.sortTopItems(itemRank, limit);
+        if (top.isEmpty()) return "尚無銷售紀錄";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < top.size(); i++) {
+            if (i > 0) sb.append("、");
+            sb.append(i + 1).append(".").append(top.get(i).getKey()).append("×").append(top.get(i).getValue());
+        }
+        return sb.toString();
+    }
+
     // ==================== TAB 2: DAILY CLOSING (日結關帳 + CSV匯出 + 雲端同步) ====================
     private void rebuildClosingTab() {
         viewClosing.removeAllViews();
         viewClosing.setPadding(dp(12), dp(10), dp(12), dp(10));
 
-        int validCount = 0, voidCount = 0, netSales = 0, cashSales = 0;
+        int validCount = 0, voidCount = 0, voidAmount = 0, discountTotal = 0, netSales = 0, cashSales = 0;
+        int pendingCount = 0, pendingAmount = 0;
         final Map<String, Integer> byPay = new LinkedHashMap<>();
         final Map<String, Integer> itemRank = new LinkedHashMap<>();
 
         for (OrderRecord o : ordersHistory) {
             if (o.voided) {
                 voidCount++;
+                voidAmount += o.total;
+            } else if (PAY_METHOD_PENDING.equals(o.paymentMethod)) {
+                pendingCount++;
+                pendingAmount += o.total;
             } else {
                 validCount++;
                 netSales += o.total;
+                discountTotal += Math.max(0, o.orderDiscount);
                 if ("現金".equals(o.paymentMethod)) cashSales += o.total;
                 byPay.put(o.paymentMethod, (byPay.containsKey(o.paymentMethod) ? byPay.get(o.paymentMethod) : 0) + o.total);
                 for (CartItem ci : o.items) {
+                    if (ci.itemDiscount > 0) discountTotal += ci.itemDiscount;
                     int prev = itemRank.containsKey(ci.menu.name) ? itemRank.get(ci.menu.name) : 0;
                     itemRank.put(ci.menu.name, prev + ci.qty);
                 }
@@ -3783,6 +4912,10 @@ public class MainActivity extends Activity {
 
         final int fValid = validCount;
         final int fVoid = voidCount;
+        final int fVoidAmt = voidAmount;
+        final int fDiscTotal = discountTotal;
+        final int fPending = pendingCount;
+        final int fPendingAmt = pendingAmount;
         final int fNet = netSales;
         final int fCash = cashSales;
 
@@ -3818,73 +4951,102 @@ public class MainActivity extends Activity {
         btnCloseDay.setBackground(roundBg(Color.parseColor("#10B981"), 0, 0, 8));
         btnCloseDay.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                try {
-                    openingFloat = Integer.parseInt(etFloat.getText().toString().trim());
-                    dbHelper.setSetting("opening_float", String.valueOf(openingFloat));
-                } catch (Exception ignored) {}
-
-                final List<OrderRecord> batchOrders = new ArrayList<>(ordersHistory);
-                final ClosingRecord cr = new ClosingRecord();
-                cr.time = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.TAIWAN).format(new Date());
-                cr.validCount = fValid;
-                cr.voidCount = fVoid;
-                cr.netSales = fNet;
-                cr.cashSales = fCash;
-                cr.openingFloat = openingFloat;
-                cr.byPayJson = new org.json.JSONObject(byPay).toString();
-                cr.itemRankJson = new org.json.JSONObject(itemRank).toString();
-                cr.printedPaper = cbPrintClosing.isChecked();
-
-                // 1. 匯出 UTF-8 BOM CSV 至 Download/POS_Reports/
-                cr.csvPath = dbHelper.exportClosingToCsv(cr, batchOrders, byPay, itemRank);
-                cr.cloudStatus = "⏳ CSV已匯出，正在同步雲端...";
-
-                // 2. 寫入 SQLite daily_closings 並將當日訂單標記為已關帳，取餐號歸零 #001
-                dbHelper.insertDailyClosing(cr, batchOrders);
-                closingHistory.add(0, cr);
-                ordersHistory.clear();
-                callSequence = 1;
-                lastHandoverOrderDbId = 0L;
-                shiftStartTime = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.TAIWAN).format(new Date());
-                dbHelper.setSetting("call_sequence", "1");
-                dbHelper.setSetting("last_handover_order_id", "0");
-                dbHelper.setSetting("shift_start_time", shiftStartTime);
-                if (auditLogEnabled || staffModeEnabled) {
-                    dbHelper.insertAuditLog(
-                        staffModeEnabled ? currentStaffName : "店長",
-                        "DAILY_CLOSING", cr.time,
-                        "日結淨營業額 $" + cr.netSales + " (有效 " + cr.validCount + " 筆)");
+                if (isClosingInProgress) return;
+                if (ordersHistory.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "目前無未關帳訂單，不需重複關帳！", Toast.LENGTH_SHORT).show();
+                    return;
                 }
-                tvTopCallNum.setText("取餐號 #001");
-                updateOrdersBadge();
-                rebuildClosingTab();
+                new AlertDialog.Builder(MainActivity.this)
+                    .setTitle("⚠️ 確認執行今日關帳？")
+                    .setMessage("本次關帳將結算目前尚未關帳的 " + (fValid + fVoid) + " 筆已收款/作廢訂單：\n"
+                        + "• 有效訂單：" + fValid + " 筆\n"
+                        + "• 作廢退單：" + fVoid + " 筆（共 $" + fVoidAmt + "）\n"
+                        + (fPending > 0 ? "• ⚠️ 尚有「待結帳」未收款：" + fPending + " 筆（$" + fPendingAmt + "，未計入營業額）\n" : "")
+                        + "• 淨營業額：$" + fNet + "\n\n"
+                        + "提醒：若包含昨日未關帳訂單也會一併結算，確認後取餐號將歸零為 #001。")
+                    .setPositiveButton("確認關帳", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) {
+                            if (isClosingInProgress || ordersHistory.isEmpty()) return;
+                            isClosingInProgress = true;
+                            try {
+                                try {
+                                    openingFloat = Integer.parseInt(etFloat.getText().toString().trim());
+                                    dbHelper.setSetting("opening_float", String.valueOf(openingFloat));
+                                } catch (Exception ignored) {}
 
-                // 3. 若勾選列印紙本日結單，發送至 HPRT TP805L
-                if (cr.printedPaper) {
-                    PosPrintEngine.printClosingReportAsync(cr, byPay, itemRank,
-                        receiptIp, receiptPort, receiptWidthMm, new PosPrintEngine.PrintCallback() {
-                            @Override public void onComplete(boolean ok, String msg) {
-                                Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show();
-                            }
-                        });
-                }
+                                final List<OrderRecord> batchOrders = new ArrayList<>(ordersHistory);
+                                final ClosingRecord cr = new ClosingRecord();
+                                cr.time = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.TAIWAN).format(new Date());
+                                cr.validCount = fValid;
+                                cr.voidCount = fVoid;
+                                cr.voidAmount = fVoidAmt;
+                                cr.discountTotal = fDiscTotal;
+                                cr.netSales = fNet;
+                                cr.cashSales = fCash;
+                                cr.openingFloat = openingFloat;
+                                cr.byPayJson = new org.json.JSONObject(byPay).toString();
+                                cr.itemRankJson = new org.json.JSONObject(itemRank).toString();
+                                cr.printedPaper = cbPrintClosing.isChecked();
 
-                // 4. 同步上傳至 Google 試算表 (若斷網自動存入待補傳佇列)
-                CloudSyncManager.uploadClosingAndOrdersAsync(
-                    googleSheetUrl, cr, batchOrders, byPay, itemRank, dbHelper,
-                    new CloudSyncManager.SyncCallback() {
-                        @Override public void onResult(boolean success, String message) {
-                            cr.cloudSynced = success;
-                            cr.cloudStatus = message;
-                            if (cr.dbId > 0) {
-                                dbHelper.updateClosingCloudStatus(cr.dbId, success, message);
+                                // 1. 匯出 UTF-8 BOM CSV 至 Download/POS_Reports/
+                                cr.csvPath = dbHelper.exportClosingToCsv(cr, batchOrders, byPay, itemRank);
+                                cr.cloudStatus = "⏳ CSV已匯出，正在同步雲端...";
+
+                                // 2. 寫入 SQLite daily_closings 並將當日訂單標記為已關帳，取餐號歸零 #001
+                                dbHelper.insertDailyClosing(cr, batchOrders);
+                                closingHistory.add(0, cr);
+                                ordersHistory.clear();
+                                dbHelper.setSetting("cleared_table_order_ids", "[]");
+                                dbHelper.setSetting("served_order_ids", "[]");
+                                callSequence = 1;
+                                lastHandoverOrderDbId = 0L;
+                                shiftStartTime = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.TAIWAN).format(new Date());
+                                dbHelper.setSetting("call_sequence", "1");
+                                dbHelper.setSetting("last_handover_order_id", "0");
+                                dbHelper.setSetting("shift_start_time", shiftStartTime);
+                                if (auditLogEnabled || staffModeEnabled) {
+                                    dbHelper.insertAuditLog(
+                                        staffModeEnabled ? currentStaffName : "店長",
+                                        "DAILY_CLOSING", cr.time,
+                                        "日結淨營業額 $" + cr.netSales + " (有效 " + cr.validCount + " 筆)");
+                                }
+                                tvTopCallNum.setText("取餐號 #001");
+                                updateOrdersBadge();
+                                rebuildClosingTab();
+
+                                // 3. 若勾選列印紙本日結單，發送至 HPRT TP805L
+                                if (cr.printedPaper) {
+                                    PosPrintEngine.printClosingReportAsync(cr, byPay, itemRank,
+                                        receiptIp, receiptPort, receiptWidthMm, new PosPrintEngine.PrintCallback() {
+                                            @Override public void onComplete(boolean ok, String msg) {
+                                                Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show();
+                                            }
+                                        });
+                                }
+
+                                // 4. 同步上傳至 Google 試算表 (若斷網自動存入待補傳佇列)
+                                CloudSyncManager.uploadClosingAndOrdersAsync(
+                                    googleSheetUrl, cr, batchOrders, byPay, itemRank, dbHelper,
+                                    new CloudSyncManager.SyncCallback() {
+                                        @Override public void onResult(boolean success, String message) {
+                                            cr.cloudSynced = success;
+                                            cr.cloudStatus = message;
+                                            if (cr.dbId > 0) {
+                                                dbHelper.updateClosingCloudStatus(cr.dbId, success, message);
+                                            }
+                                            rebuildClosingTab();
+                                        }
+                                    });
+
+                                Toast.makeText(MainActivity.this,
+                                    "🎉 關帳完成！已匯出 CSV：" + cr.csvPath, Toast.LENGTH_LONG).show();
+                            } finally {
+                                isClosingInProgress = false;
                             }
-                            rebuildClosingTab();
                         }
-                    });
-
-                Toast.makeText(MainActivity.this,
-                    "🎉 關帳完成！已匯出 CSV：" + cr.csvPath, Toast.LENGTH_LONG).show();
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
             }
         });
         LinearLayout.LayoutParams lpCloseBtn = new LinearLayout.LayoutParams(
@@ -3924,11 +5086,12 @@ public class MainActivity extends Activity {
 
         TextView tvSummary = new TextView(this);
         tvSummary.setText("📊 當日未關帳營業統計：\n"
-            + "• 有效訂單：" + validCount + " 筆 ｜ 作廢退單：" + voidCount + " 筆 ｜ 今日淨營業額：$" + netSales + "\n"
+            + "• 有效訂單：" + validCount + " 筆 ｜ 作廢退單：" + voidCount + " 筆（共 $" + voidAmount + "） ｜ 累計折扣：-$" + discountTotal + " ｜ 今日淨營業額：$" + netSales
+            + (pendingCount > 0 ? " ｜ ⏳待結帳：" + pendingCount + " 筆($" + pendingAmount + ")" : "") + "\n"
             + "• 現金實收小計：$" + cashSales + " ＋ 期初零用金：$" + openingFloat
             + " ➔ 錢櫃應有總現金：$" + (openingFloat + cashSales) + "\n"
             + "• 各付款別明細：" + (byPay.isEmpty() ? "尚無收款紀錄" : byPay.toString()) + "\n"
-            + "• 品項銷售數量：" + (itemRank.isEmpty() ? "尚無銷售紀錄" : itemRank.toString()));
+            + "• 熱銷品項 Top 5：" + formatTopItemsSummary(itemRank, 5));
         tvSummary.setTextColor(Color.parseColor("#FCD34D"));
         tvSummary.setTextSize(13);
         tvSummary.setBackground(roundBg(Color.parseColor("#1E293B"), Color.parseColor("#475569"), 1, 8));
@@ -4548,6 +5711,61 @@ public class MainActivity extends Activity {
         });
         drawerRow.addView(btnTestDrawer, new LinearLayout.LayoutParams(0, dp(34), 1f));
         recTunePanel.addView(drawerRow);
+
+        // (E) 10 吋以上平板點菜右側即時預覽欄開關
+        LinearLayout sidebarRow = new LinearLayout(this);
+        sidebarRow.setOrientation(LinearLayout.HORIZONTAL);
+        sidebarRow.setGravity(Gravity.CENTER_VERTICAL);
+        sidebarRow.setPadding(0, dp(6), 0, 0);
+
+        Button btnTogglePreviewSidebar = makeMiniTuneBtn(
+            orderPreviewSidebarEnabled
+                ? "👀 點餐右側即時預覽欄 (10吋以上建議開啟)：☑️ 已勾選開啟"
+                : "👀 點餐右側即時預覽欄 (10吋以上建議開啟)：⬜ 未勾選",
+            new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    orderPreviewSidebarEnabled = !orderPreviewSidebarEnabled;
+                    dbHelper.setSetting("order_preview_sidebar", orderPreviewSidebarEnabled ? "1" : "0");
+                    applyPosPaneLayoutWeights();
+                    refreshCartUI();
+                    rebuildSettingsTab();
+                }
+            });
+        if (orderPreviewSidebarEnabled) {
+            btnTogglePreviewSidebar.setTextColor(Color.parseColor("#052E16"));
+            btnTogglePreviewSidebar.setBackground(roundBg(Color.parseColor("#10B981"), 0, 0, 6));
+        }
+        sidebarRow.addView(btnTogglePreviewSidebar, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
+        recTunePanel.addView(sidebarRow);
+
+        // (F) iPad / 副機區網點餐伺服器 (Port 8088)
+        LinearLayout ipadRow = new LinearLayout(this);
+        ipadRow.setOrientation(LinearLayout.HORIZONTAL);
+        ipadRow.setGravity(Gravity.CENTER_VERTICAL);
+        ipadRow.setPadding(0, dp(6), 0, 0);
+
+        String ipadUrl = "http://" + LocalWebOrderServer.getLocalIpAddress() + ":" + LocalWebOrderServer.PORT;
+        boolean srvUp = localWebServerEnabled && localWebServer != null && localWebServer.isRunning();
+        Button btnToggleLocalWeb = makeMiniTuneBtn(
+            srvUp
+                ? "📱 iPad 區網點餐副機：✅ 已開啟 (" + ipadUrl + ")"
+                : "📱 iPad 區網點餐副機：⚪ 已關閉 (點擊開啟 Port 8088)",
+            new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    localWebServerEnabled = !localWebServerEnabled;
+                    dbHelper.setSetting("local_web_server", localWebServerEnabled ? "1" : "0");
+                    initLocalWebServer();
+                    rebuildSettingsTab();
+                }
+            });
+        if (srvUp) {
+            btnToggleLocalWeb.setTextColor(Color.parseColor("#052E16"));
+            btnToggleLocalWeb.setBackground(roundBg(Color.parseColor("#38BDF8"), 0, 0, 6));
+        }
+        ipadRow.addView(btnToggleLocalWeb, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
+        recTunePanel.addView(ipadRow);
 
         box.addView(recTunePanel);
 

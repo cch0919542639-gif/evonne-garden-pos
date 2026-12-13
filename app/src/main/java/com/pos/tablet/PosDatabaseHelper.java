@@ -365,6 +365,21 @@ public class PosDatabaseHelper extends SQLiteOpenHelper {
         db.update("orders", cv, "id = ?", new String[]{String.valueOf(dbId)});
     }
 
+    public void updateOrderPayment(MainActivity.OrderRecord rec) {
+        if (rec == null || rec.dbId <= 0) return;
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues cv = new ContentValues();
+        cv.put("payment_method", rec.paymentMethod != null ? rec.paymentMethod : "現金");
+        cv.put("cash_received", rec.cashReceived);
+        cv.put("cash_change", rec.cashChange);
+        cv.put("payment_tx_id", rec.paymentTxId != null ? rec.paymentTxId : "");
+        cv.put("payment_provider", rec.paymentProvider != null ? rec.paymentProvider : "");
+        cv.put("buyer_tax_id", rec.buyerTaxId != null ? rec.buyerTaxId : "");
+        cv.put("carrier_type", rec.carrierType != null ? rec.carrierType : "PAPER");
+        cv.put("carrier_code", rec.carrierCode != null ? rec.carrierCode : "");
+        db.update("orders", cv, "id = ?", new String[]{String.valueOf(rec.dbId)});
+    }
+
     public List<MainActivity.OrderRecord> loadActiveOrders(List<MainActivity.MenuItem> menuPool) {
         List<MainActivity.OrderRecord> res = new ArrayList<>();
         SQLiteDatabase db = getReadableDatabase();
@@ -635,6 +650,8 @@ public class PosDatabaseHelper extends SQLiteOpenHelper {
             writer.write("關帳時間," + csvEscape(cr.time) + "\r\n");
             writer.write("有效訂單數," + cr.validCount + "\r\n");
             writer.write("作廢退單數," + cr.voidCount + "\r\n");
+            writer.write("作廢退單總金額,$" + cr.voidAmount + "\r\n");
+            writer.write("累計折扣金額,-$" + cr.discountTotal + "\r\n");
             writer.write("今日淨營業額,$" + cr.netSales + "\r\n");
             writer.write("現金實收小計,$" + cr.cashSales + "\r\n");
             writer.write("期初留底零用金,$" + cr.openingFloat + "\r\n");
