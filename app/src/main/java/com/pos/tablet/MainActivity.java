@@ -388,6 +388,7 @@ public class MainActivity extends Activity {
     private boolean orderPreviewSidebarEnabled = false;
     private boolean isClosingInProgress = false;
     private boolean localWebServerEnabled = true;
+    private boolean autoOtaDailyCheckEnabled = true;
     private LocalWebOrderServer localWebServer;
     private static final String PAY_METHOD_PENDING = "待結帳";
     private TextView tvCartHeaderType, tvCartRuleHint;
@@ -427,6 +428,7 @@ public class MainActivity extends Activity {
         handleIncomingConfigIntent();
         startQrOrderAutoPoller();
         initLocalWebServer();
+        scheduleDailyOtaCheck();
         refreshPrinterStatusBadge();
         if (googleSheetUrl != null && !googleSheetUrl.trim().isEmpty()) {
             CloudSyncManager.flushPendingSyncQueueAsync(googleSheetUrl, dbHelper, new CloudSyncManager.SyncCallback() {
@@ -716,6 +718,7 @@ public class MainActivity extends Activity {
         PosPrintEngine.labelUsbId = dbHelper.getSetting("label_usb_id", "");
         PosPrintEngine.autoOpenCashDrawerOnCash = "1".equals(dbHelper.getSetting("auto_open_cash_drawer", "0"));
         localWebServerEnabled = !"0".equals(dbHelper.getSetting("local_web_server", "1"));
+        autoOtaDailyCheckEnabled = !"0".equals(dbHelper.getSetting("auto_ota_daily_check", "1"));
         String savedSidebar = dbHelper.getSetting("order_preview_sidebar", "");
         if (savedSidebar.isEmpty()) {
             orderPreviewSidebarEnabled = getResources().getConfiguration().smallestScreenWidthDp >= 720;
@@ -6116,6 +6119,24 @@ public class MainActivity extends Activity {
         lpOta.rightMargin = dp(6);
         otaRow.addView(btnCheckOta, lpOta);
 
+        Button btnToggleDailyOta = new Button(this);
+        btnToggleDailyOta.setText(autoOtaDailyCheckEnabled ? "⏰ 每日自動檢查：✅ 開" : "⏰ 每日自動檢查：⚪ 關");
+        btnToggleDailyOta.setAllCaps(false);
+        btnToggleDailyOta.setTextSize(11);
+        btnToggleDailyOta.setTextColor(autoOtaDailyCheckEnabled ? Color.parseColor("#052E16") : Color.WHITE);
+        btnToggleDailyOta.setBackground(roundBg(
+            Color.parseColor(autoOtaDailyCheckEnabled ? "#38BDF8" : "#475569"), 0, 0, 8));
+        btnToggleDailyOta.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                autoOtaDailyCheckEnabled = !autoOtaDailyCheckEnabled;
+                dbHelper.setSetting("auto_ota_daily_check", autoOtaDailyCheckEnabled ? "1" : "0");
+                rebuildSettingsTab();
+            }
+        });
+        LinearLayout.LayoutParams lpDailyOta = new LinearLayout.LayoutParams(0, dp(38), 1.0f);
+        lpDailyOta.rightMargin = dp(6);
+        otaRow.addView(btnToggleDailyOta, lpDailyOta);
+
         Button btnPinLock = new Button(this);
         btnPinLock.setText(managerPin.isEmpty() ? "🔓 店長 PIN 碼：未啟用" : "🔐 店長 PIN 碼：已啟用");
         btnPinLock.setAllCaps(false);
@@ -7467,19 +7488,44 @@ public class MainActivity extends Activity {
             .show();
     }
 
+    private void scheduleDailyOtaCheck() {
+        if (!autoOtaDailyCheckEnabled || otaManifestUrl == null || otaManifestUrl.trim().isEmpty()) return;
+        final String today = new SimpleDateFormat("yyyy-MM-dd", Locale.TAIWAN).format(new Date());
+        String lastDate = dbHelper.getSetting("last_ota_check_date", "");
+        if (today.equals(lastDate)) return;
+
+        qrPollHandler.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (isFinishing()) return;
+                dbHelper.setSetting("last_ota_check_date", today);
+                checkOtaUpdate(true);
+            }
+        }, 5000);
+    }
+
     private void showOtaUpdateDialog() {
+        checkOtaUpdate(false);
+    }
+
+    private void checkOtaUpdate(final boolean silentIfUpToDate) {
         final int curCode = getAppVersionCode();
-        Toast.makeText(this, "🔄 正在連線系統雲端檢查最新版本...", Toast.LENGTH_SHORT).show();
+        if (!silentIfUpToDate) {
+            Toast.makeText(this, "🔄 正在連線系統雲端檢查最新版本...", Toast.LENGTH_SHORT).show();
+        }
         CloudSyncManager.checkOtaUpdateAsync(otaManifestUrl, curCode, new CloudSyncManager.OtaCallback() {
             @Override public void onResult(boolean ok, String msg, final CloudSyncManager.OtaInfo info) {
+                if (isFinishing()) return;
                 if (!ok || info == null) {
-                    new AlertDialog.Builder(MainActivity.this)
-                        .setTitle("⚠️ 無法檢查更新")
-                        .setMessage(msg)
-                        .setPositiveButton("確定", null)
-                        .show();
+                    if (!silentIfUpToDate) {
+                        new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("⚠️ 無法檢查更新")
+                            .setMessage(msg)
+                            .setPositiveButton("確定", null)
+                            .show();
+                    }
                     return;
                 }
+                if (silentIfUpToDate && !info.hasUpdate) return;
                 AlertDialog.Builder b = new AlertDialog.Builder(MainActivity.this)
                     .setTitle(info.hasUpdate
                         ? "🚀 發現新版本 v" + info.versionName + " (Build " + info.versionCode + ")"
@@ -7494,14 +7540,14 @@ public class MainActivity extends Activity {
                         }
                     });
                 }
-                if (info.rollbackUrl != null && !info.rollbackUrl.isEmpty()) {
+                if (!silentIfUpToDate && info.rollbackUrl != null && !info.rollbackUrl.isEmpty()) {
                     b.setNeutralButton("⏪ 退回上一穩定版", new DialogInterface.OnClickListener() {
                         @Override public void onClick(DialogInterface d, int w) {
                             startOtaDownloadAndInstall(info.rollbackUrl, "pos_rollback.apk");
                         }
                     });
                 }
-                b.setNegativeButton("關閉", null).show();
+                b.setNegativeButton(silentIfUpToDate ? "今日稍後" : "關閉", null).show();
             }
         });
     }

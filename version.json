@@ -1,7 +1,7 @@
 {
-  "versionCode": 8,
-  "versionName": "1.7",
+  "versionCode": 9,
+  "versionName": "1.8",
   "apkUrl": "https://github.com/cch0919542639-gif/evonne-garden-pos/releases/latest/download/pos_tablet_app.apk",
-  "rollbackUrl": "https://github.com/cch0919542639-gif/evonne-garden-pos/releases/download/v1.6/pos_tablet_app.apk",
-  "releaseNotes": "v1.7 (Build 8) 門市實戰完整升級版：\n1. ⏳ 先出單(待結帳)＋💰現場收款＋🔗多單/多桌次合併結帳＋🧹清桌釋放桌號\n2. 📱 區網副機/iPad點餐與👨‍🍳內場即時看單（預載先前訂單＋新單最大音量警報＋完整附加選項與隨餐換購飲品）\n3. 🏷️ 40×25mm 貼紙精準排版（品項優先＋單號桌號黑底標示）\n4. 🛡️ 作廢二次確認＆複製回點菜單、關帳防重複鎖＆熱銷Top5/作廢/折扣統計、自訂折扣金額＆自訂品項、小點新增簡餐單點"
+  "rollbackUrl": "https://github.com/cch0919542639-gif/evonne-garden-pos/releases/download/v1.7/pos_tablet_app.apk",
+  "releaseNotes": "v1.8 (Build 9)：\n1. ⏰ 新增每日首次開機自動靜默檢查 OTA 遠端更新（有新版才跳出提示，無新版或斷網不打擾營業，並可在設定頁自由開關）\n2. 包含 v1.7 全部功能（先出單/合併結帳/清桌、40×25mm貼紙、iPad/副機點餐含附加選項與內場看單最大音量警報）"
 }
