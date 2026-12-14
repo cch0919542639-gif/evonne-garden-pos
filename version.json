@@ -1,7 +1,7 @@
 {
-  "versionCode": 9,
-  "versionName": "1.8",
+  "versionCode": 10,
+  "versionName": "1.9",
   "apkUrl": "https://github.com/cch0919542639-gif/evonne-garden-pos/releases/latest/download/pos_tablet_app.apk",
-  "rollbackUrl": "https://github.com/cch0919542639-gif/evonne-garden-pos/releases/download/v1.7/pos_tablet_app.apk",
-  "releaseNotes": "v1.8 (Build 9)：\n1. ⏰ 新增每日首次開機自動靜默檢查 OTA 遠端更新（有新版才跳出提示，無新版或斷網不打擾營業，並可在設定頁自由開關）\n2. 包含 v1.7 全部功能（先出單/合併結帳/清桌、40×25mm貼紙、iPad/副機點餐含附加選項與內場看單最大音量警報）"
+  "rollbackUrl": "https://github.com/cch0919542639-gif/evonne-garden-pos/releases/download/v1.8/pos_tablet_app.apk",
+  "releaseNotes": "v1.9 (Build 10)：\n1. 🔔 子機內場看單新增「可設定持續響鈴秒數」(靜音/5/10/20/30/60秒，預設20秒並記憶設定)\n2. 🔕 響鈴期間顯示倒數提示與「關閉鈴聲」一鍵靜音按鈕\n3. 包含 v1.8 每日首次開機自動靜默檢查 OTA 遠端更新"
 }
