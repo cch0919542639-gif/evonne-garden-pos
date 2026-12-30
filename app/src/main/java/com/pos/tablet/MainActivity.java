@@ -459,6 +459,7 @@ public class MainActivity extends Activity {
                     Toast.makeText(MainActivity.this,
                         "📱 收到 iPad/副機點餐 (" + order.table + "｜$" + order.total + ")",
                         Toast.LENGTH_LONG).show();
+                    showQrOrdersAndStandeeDialog();
                 }
                 @Override public List<OrderRecord> getActiveOrders() { return new ArrayList<>(ordersHistory); }
                 @Override public List<CloudSyncManager.PendingQrOrder> getPendingQrOrders() { return new ArrayList<>(pendingQrOrders); }

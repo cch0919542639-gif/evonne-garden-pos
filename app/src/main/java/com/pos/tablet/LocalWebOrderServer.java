@@ -6,8 +6,7 @@ import android.os.Looper;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
+import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
 import java.net.Inet4Address;
 import java.net.InetAddress;
@@ -107,11 +106,35 @@ public class LocalWebOrderServer {
         return "127.0.0.1";
     }
 
+    private String readAsciiLine(java.io.InputStream in) throws Exception {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        int prev = -1, cur;
+        while ((cur = in.read()) != -1) {
+            if (cur == '\n') break;
+            if (prev != -1) baos.write(prev);
+            prev = cur;
+        }
+        if (prev != -1 && prev != '\r') baos.write(prev);
+        if (cur == -1 && baos.size() == 0) return null;
+        return new String(baos.toByteArray(), StandardCharsets.US_ASCII);
+    }
+
+    private String readExactUtf8Body(java.io.InputStream in, int contentLen) throws Exception {
+        byte[] buf = new byte[contentLen];
+        int readTotal = 0;
+        while (readTotal < contentLen) {
+            int r = in.read(buf, readTotal, contentLen - readTotal);
+            if (r < 0) break;
+            readTotal += r;
+        }
+        return new String(buf, 0, readTotal, StandardCharsets.UTF_8);
+    }
+
     private void handleClient(Socket client) {
         try {
             client.setSoTimeout(8000);
-            BufferedReader br = new BufferedReader(new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8));
-            String reqLine = br.readLine();
+            java.io.InputStream in = client.getInputStream();
+            String reqLine = readAsciiLine(in);
             if (reqLine == null || reqLine.isEmpty()) return;
 
             String[] parts = reqLine.split(" ");
@@ -122,7 +145,7 @@ public class LocalWebOrderServer {
 
             int contentLen = 0;
             String line;
-            while ((line = br.readLine()) != null && !line.isEmpty()) {
+            while ((line = readAsciiLine(in)) != null && !line.isEmpty()) {
                 if (line.toLowerCase(Locale.US).startsWith("content-length:")) {
                     try { contentLen = Integer.parseInt(line.substring(15).trim()); } catch (Exception ignored) {}
                 }
@@ -133,14 +156,7 @@ public class LocalWebOrderServer {
                     sendResponse(client, 400, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"Invalid body\"}");
                     return;
                 }
-                char[] buf = new char[contentLen];
-                int readTotal = 0;
-                while (readTotal < contentLen) {
-                    int r = br.read(buf, readTotal, contentLen - readTotal);
-                    if (r < 0) break;
-                    readTotal += r;
-                }
-                String body = new String(buf, 0, readTotal);
+                String body = readExactUtf8Body(in, contentLen);
                 String err = processIncomingOrder(body);
                 if (err == null) {
                     sendResponse(client, 200, "application/json; charset=utf-8", "{\"ok\":true}");
@@ -153,14 +169,7 @@ public class LocalWebOrderServer {
                     sendResponse(client, 400, "application/json; charset=utf-8", "{\"ok\":false}");
                     return;
                 }
-                char[] buf = new char[contentLen];
-                int readTotal = 0;
-                while (readTotal < contentLen) {
-                    int r = br.read(buf, readTotal, contentLen - readTotal);
-                    if (r < 0) break;
-                    readTotal += r;
-                }
-                JSONObject req = new JSONObject(new String(buf, 0, readTotal));
+                JSONObject req = new JSONObject(readExactUtf8Body(in, contentLen));
                 final long dbId = req.optLong("dbId", -1);
                 boolean ok = dbId > 0 && receiver.toggleOrderServed(dbId);
                 sendResponse(client, 200, "application/json; charset=utf-8", "{\"ok\":" + ok + "}");
@@ -531,9 +540,11 @@ public class LocalWebOrderServer {
             + "<button class='chip' onclick='cart[${i}].qty++;renderCart()'>+</button>"
             + "<button class='chip' style='color:#fca5a5' onclick='cart.splice(${i},1);renderCart()'>刪除</button></div></div>`;}).join('');"
             + "document.getElementById('btnSend').innerText='🚀 送單至主機 ($'+sum+')';}"
-            + "async function submitOrder(){if(!cart.length)return alert('請先點餐');const r=await fetch('/api/order',{method:'POST',headers:{'Content-Type':'application/json'},"
+            + "async function submitOrder(){if(!cart.length)return alert('請先點餐');const btn=document.getElementById('btnSend');btn.disabled=true;btn.innerText='⏳ 送單中...';"
+            + "try{const r=await fetch('/api/order',{method:'POST',headers:{'Content-Type':'application/json'},"
             + "body:JSON.stringify({table:document.getElementById('tblSel').value,note:document.getElementById('ordNote').value.trim(),items:cart})});"
-            + "const d=await r.json();if(d.ok){alert('✅ 已送單至主機！');cart=[];document.getElementById('ordNote').value='';renderCart();}else{alert('❌ '+d.error);}}"
+            + "const d=await r.json();if(d.ok){alert('✅ 已送單至主機！');cart=[];document.getElementById('ordNote').value='';renderCart();loadOrders(false);}else{alert('❌ '+(d.error||'送單失敗'));renderCart();}}"
+            + "catch(e){alert('❌ 連線主機失敗：'+e.message);renderCart();}finally{btn.disabled=false;}}"
             + "loadMenu();loadOrders(false);"
             + "</script></body></html>";
     }

@@ -1,7 +1,7 @@
 {
-  "versionCode": 10,
-  "versionName": "1.9",
+  "versionCode": 11,
+  "versionName": "1.9.1",
   "apkUrl": "https://github.com/cch0919542639-gif/evonne-garden-pos/releases/latest/download/pos_tablet_app.apk",
-  "rollbackUrl": "https://github.com/cch0919542639-gif/evonne-garden-pos/releases/download/v1.8/pos_tablet_app.apk",
-  "releaseNotes": "v1.9 (Build 10)：\n1. 🔔 子機內場看單新增「可設定持續響鈴秒數」(靜音/5/10/20/30/60秒，預設20秒並記憶設定)\n2. 🔕 響鈴期間顯示倒數提示與「關閉鈴聲」一鍵靜音按鈕\n3. 包含 v1.8 每日首次開機自動靜默檢查 OTA 遠端更新"
+  "rollbackUrl": "https://github.com/cch0919542639-gif/evonne-garden-pos/releases/download/v1.9/pos_tablet_app.apk",
+  "releaseNotes": "v1.9.1 (Build 11) 關鍵修正：\n1. 🛠️ 修正子機/iPad 送單含中文字時 Content-Length 位元組讀取卡死超時導致母機收不到訂單的 Bug\n2. 🔔 母機收到副機點餐時立即彈出待接單視窗並鳴響警報\n3. 包含 v1.9 子機可調響鈴秒數與 v1.8 每日自動檢查更新"
 }
