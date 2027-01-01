@@ -1,7 +1,7 @@
 {
-  "versionCode": 11,
-  "versionName": "1.9.1",
+  "versionCode": 12,
+  "versionName": "1.9.2",
   "apkUrl": "https://github.com/cch0919542639-gif/evonne-garden-pos/releases/latest/download/pos_tablet_app.apk",
-  "rollbackUrl": "https://github.com/cch0919542639-gif/evonne-garden-pos/releases/download/v1.9/pos_tablet_app.apk",
-  "releaseNotes": "v1.9.1 (Build 11) 關鍵修正：\n1. 🛠️ 修正子機/iPad 送單含中文字時 Content-Length 位元組讀取卡死超時導致母機收不到訂單的 Bug\n2. 🔔 母機收到副機點餐時立即彈出待接單視窗並鳴響警報\n3. 包含 v1.9 子機可調響鈴秒數與 v1.8 每日自動檢查更新"
+  "rollbackUrl": "https://github.com/cch0919542639-gif/evonne-garden-pos/releases/download/v1.9.1/pos_tablet_app.apk",
+  "releaseNotes": "v1.9.2 (Build 12)：\n1. ➕ 待結帳單支援「補點併入」（可後補飲料或餐點，僅印新補點貼紙與備餐單，不重複印舊主餐）\n2. ✂️ 現場收款與合併結帳皆新增「會員 / 折價券折扣輸入」（含 9折 / 85折 / -$30 / -$50 / 自訂金額）\n3. 🖨️ 專案新增「桌牌QR碼列印產生器.html」，電腦雙擊開啟即可直接印出 A4 桌牌裁切護貝"
 }

@@ -545,6 +545,7 @@ public class LocalWebOrderServer {
             + "body:JSON.stringify({table:document.getElementById('tblSel').value,note:document.getElementById('ordNote').value.trim(),items:cart})});"
             + "const d=await r.json();if(d.ok){alert('✅ 已送單至主機！');cart=[];document.getElementById('ordNote').value='';renderCart();loadOrders(false);}else{alert('❌ '+(d.error||'送單失敗'));renderCart();}}"
             + "catch(e){alert('❌ 連線主機失敗：'+e.message);renderCart();}finally{btn.disabled=false;}}"
+            + "const qp=new URLSearchParams(location.search);const qt=qp.get('table');if(qt){const sel=document.getElementById('tblSel');if(sel){for(let o of sel.options){if(o.value===qt||o.text===qt){sel.value=o.value;break;}}}}"
             + "loadMenu();loadOrders(false);"
             + "</script></body></html>";
     }

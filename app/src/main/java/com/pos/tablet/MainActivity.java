@@ -3683,6 +3683,13 @@ public class MainActivity extends Activity {
         addGridSingleSelect(box, payMethods, selPay, 4, chkGridW, null);
 
         addSectionHeader(box, "2. 應收金額：$" + due + "  (若收現金可點快速面額算找零)");
+        final EditText etMergeDisc = new EditText(this);
+        etMergeDisc.setInputType(InputType.TYPE_CLASS_NUMBER);
+        etMergeDisc.setHint("合併現場折扣 / 折價券 $ (選填)");
+        etMergeDisc.setTextColor(Color.parseColor("#FCA5A5"));
+        etMergeDisc.setHintTextColor(Color.parseColor("#94A3B8"));
+        box.addView(etMergeDisc);
+
         final EditText etCash = new EditText(this);
         etCash.setInputType(InputType.TYPE_CLASS_NUMBER);
         etCash.setText(String.valueOf(due));
@@ -4345,6 +4352,21 @@ public class MainActivity extends Activity {
             }
 
             if (isPendingPay) {
+                Button btnAppendCart = new Button(this);
+                btnAppendCart.setText("➕ 補點併入");
+                btnAppendCart.setAllCaps(false);
+                btnAppendCart.setTextSize(12);
+                btnAppendCart.setTypeface(null, Typeface.BOLD);
+                btnAppendCart.setTextColor(Color.WHITE);
+                btnAppendCart.setBackground(roundBg(Color.parseColor("#0284C7"), 0, 0, 6));
+                btnAppendCart.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { showAppendToPendingOrderDialog(o); }
+                });
+                LinearLayout.LayoutParams lpApp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lpApp.rightMargin = dp(4);
+                card.addView(btnAppendCart, lpApp);
+
                 Button btnSettle = new Button(this);
                 btnSettle.setText("💰 現場收款");
                 btnSettle.setAllCaps(false);
@@ -4530,6 +4552,80 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void showAppendToPendingOrderDialog(final OrderRecord o) {
+        if (o == null || o.voided) return;
+        if (cart.isEmpty()) {
+            new AlertDialog.Builder(this)
+                .setTitle("➕ 補點飲料 / 追加餐點至 " + o.callNum)
+                .setMessage("目前點餐購物車是空的。\n\n操作方式：\n1. 先到「🍽️ 點餐與結帳」頁面點好要補加的飲料或餐點（不用按結帳）\n2. 再回來對這張單按「➕ 補點併入」，即可直接加進原單並只印新補的貼紙！")
+                .setPositiveButton("前往點餐頁選飲料/餐點", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) { switchMainTab(0); }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+            return;
+        }
+        final int addSubtotal = getCartGrandTotal();
+        final int addStickers = getTotalStickersCount();
+        StringBuilder addSummary = new StringBuilder();
+        for (CartItem ci : cart) {
+            addSummary.append("• ").append(ci.menu.name).append(" ×").append(ci.qty)
+                .append(" ($").append(ci.getSubTotal()).append(")\n");
+        }
+        final CheckBox cbPrintAddonReceipt = new CheckBox(this);
+        cbPrintAddonReceipt.setText("🧾 同時印出「追加品項」廚房備餐單");
+        cbPrintAddonReceipt.setTextColor(Color.WHITE);
+        cbPrintAddonReceipt.setChecked(true);
+        cbPrintAddonReceipt.setPadding(dp(12), dp(6), dp(12), dp(6));
+
+        new AlertDialog.Builder(this)
+            .setTitle("➕ 確認併入訂單 " + o.callNum + " (" + o.orderType + ")？")
+            .setMessage("將以下新補點品項併入原訂單（不重複列印原本已點餐點）：\n\n"
+                + addSummary.toString()
+                + (orderDiscount > 0 ? "（含本次折扣 -$" + orderDiscount + "）\n" : "")
+                + "\n原金額：$" + o.total + " ＋ 本次補點：$" + addSubtotal + " ➔ 新總額：$" + (o.total + addSubtotal)
+                + "\n（將印出新補點貼紙 " + addStickers + " 張）")
+            .setView(cbPrintAddonReceipt)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("✅ 確認併入並只印新品項", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int w) {
+                    OrderRecord addonPrint = new OrderRecord();
+                    addonPrint.callNum = o.callNum + "(補點)";
+                    addonPrint.time = new SimpleDateFormat("HH:mm", Locale.TAIWAN).format(new Date());
+                    addonPrint.orderType = o.orderType;
+                    addonPrint.printReceipt = cbPrintAddonReceipt.isChecked();
+                    addonPrint.stickerCount = addStickers;
+                    addonPrint.paymentMethod = PAY_METHOD_PENDING;
+                    addonPrint.total = addSubtotal;
+                    for (CartItem ci : cart) {
+                        o.items.add(ci);
+                        addonPrint.items.add(ci);
+                    }
+                    o.orderDiscount += orderDiscount;
+                    o.total += addSubtotal;
+                    o.stickerCount += addStickers;
+                    dbHelper.updateOrderItemsAndTotal(o);
+
+                    cart.clear();
+                    orderDiscount = 0;
+                    refreshCartUI();
+                    rebuildOrdersTab();
+
+                    if (addonPrint.printReceipt || addonPrint.stickerCount > 0) {
+                        PosPrintEngine.printOrderAsync(addonPrint, receiptIp, receiptPort, receiptWidthMm,
+                            labelIp, labelPort, labelProtocol, new PosPrintEngine.PrintCallback() {
+                                @Override public void onComplete(boolean ok, String msg) {
+                                    Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show();
+                                }
+                            });
+                    }
+                    Toast.makeText(MainActivity.this,
+                        "✅ 已併入 " + o.callNum + "！新總額 $" + o.total, Toast.LENGTH_LONG).show();
+                }
+            })
+            .show();
+    }
+
     private void showSettlePendingOrderDialog(final OrderRecord o) {
         if (o == null || o.voided) return;
         final int due = o.total;
@@ -4545,15 +4641,97 @@ public class MainActivity extends Activity {
         addSectionHeader(box, "1. 選擇現場付款方式：");
         addGridSingleSelect(box, payMethods, selPay, 4, gridW, null);
 
-        addSectionHeader(box, "2. 應收金額：$" + due);
+        final int rawDue = o.total;
+        final int[] curDisc = {0};
+
+        addSectionHeader(box, "2. 現場會員 / 折價券折扣 (原額 $" + rawDue + ")：");
+        LinearLayout discBtnRow = new LinearLayout(this);
+        discBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+        final EditText etSettleDisc = new EditText(this);
+        etSettleDisc.setInputType(InputType.TYPE_CLASS_NUMBER);
+        etSettleDisc.setHint("輸入折讓$");
+        etSettleDisc.setTextColor(Color.parseColor("#FCA5A5"));
+        etSettleDisc.setHintTextColor(Color.parseColor("#94A3B8"));
+        etSettleDisc.setTextSize(15);
+
+        final TextView tvFinalDue = new TextView(this);
+        tvFinalDue.setText("實付應收：$" + rawDue);
+        tvFinalDue.setTextColor(Color.parseColor("#FCD34D"));
+        tvFinalDue.setTextSize(16);
+        tvFinalDue.setTypeface(null, Typeface.BOLD);
+
+        final EditText etMergeDisc = new EditText(this);
+        etMergeDisc.setInputType(InputType.TYPE_CLASS_NUMBER);
+        etMergeDisc.setHint("合併現場折扣 / 折價券 $ (選填)");
+        etMergeDisc.setTextColor(Color.parseColor("#FCA5A5"));
+        etMergeDisc.setHintTextColor(Color.parseColor("#94A3B8"));
+        box.addView(etMergeDisc);
+
         final EditText etCash = new EditText(this);
+        final TextView tvChange = new TextView(this);
+
+        final Runnable recalcSettle = new Runnable() {
+            @Override public void run() {
+                int dVal = 0;
+                try { dVal = Integer.parseInt(etSettleDisc.getText().toString().trim()); } catch (Exception ignored) {}
+                if (dVal < 0) dVal = 0;
+                if (dVal > rawDue) dVal = rawDue;
+                curDisc[0] = dVal;
+                int finalDue = Math.max(0, rawDue - dVal);
+                tvFinalDue.setText(dVal > 0
+                    ? "實付應收：$" + finalDue + "（原 $" + rawDue + " － 折 $" + dVal + "）"
+                    : "實付應收：$" + finalDue);
+                etCash.setText(String.valueOf(finalDue));
+                tvChange.setText("找零：$0");
+            }
+        };
+
+        String[] discLabels = {"9折", "85折", "-$30", "-$50", "歸0"};
+        final int[] discVals = {
+            Math.round(rawDue * 0.1f), Math.round(rawDue * 0.15f), 30, 50, 0
+        };
+        for (int i = 0; i < discLabels.length; i++) {
+            final int dv = Math.min(rawDue, discVals[i]);
+            Button db = new Button(this);
+            db.setText(discLabels[i]);
+            db.setAllCaps(false);
+            db.setTextSize(11);
+            db.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    etSettleDisc.setText(dv > 0 ? String.valueOf(dv) : "");
+                    recalcSettle.run();
+                }
+            });
+            discBtnRow.addView(db, new LinearLayout.LayoutParams(0, dp(34), 1f));
+        }
+        etSettleDisc.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(android.text.Editable s) {
+                int dVal = 0;
+                try { dVal = Integer.parseInt(s.toString().trim()); } catch (Exception ignored) {}
+                if (dVal < 0) dVal = 0;
+                if (dVal > rawDue) dVal = rawDue;
+                curDisc[0] = dVal;
+                int finalDue = Math.max(0, rawDue - dVal);
+                tvFinalDue.setText(dVal > 0
+                    ? "實付應收：$" + finalDue + "（原 $" + rawDue + " － 折 $" + dVal + "）"
+                    : "實付應收：$" + finalDue);
+                etCash.setText(String.valueOf(finalDue));
+                tvChange.setText("找零：$0");
+            }
+        });
+        box.addView(discBtnRow);
+        box.addView(etSettleDisc);
+        box.addView(tvFinalDue);
+
+        addSectionHeader(box, "3. 現金實收金額 (點快速面額算找零)：");
         etCash.setInputType(InputType.TYPE_CLASS_NUMBER);
-        etCash.setText(String.valueOf(due));
+        etCash.setText(String.valueOf(rawDue));
         etCash.setTextColor(Color.parseColor("#FCD34D"));
         etCash.setTextSize(18);
         box.addView(etCash);
 
-        final TextView tvChange = new TextView(this);
         tvChange.setText("找零：$0");
         tvChange.setTextColor(Color.parseColor("#6EE7B7"));
         tvChange.setTextSize(16);
@@ -4562,15 +4740,17 @@ public class MainActivity extends Activity {
 
         LinearLayout quickCashRow = new LinearLayout(this);
         quickCashRow.setOrientation(LinearLayout.HORIZONTAL);
-        int[] bills = {due, 100, 200, 500, 1000};
+        int[] bills = {0, 100, 200, 500, 1000};
         for (final int bVal : bills) {
             Button qb = new Button(this);
-            qb.setText(bVal == due ? "剛好($" + due + ")" : "$" + bVal);
+            qb.setText(bVal == 0 ? "剛好" : "$" + bVal);
             qb.setTextSize(12);
             qb.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
-                    etCash.setText(String.valueOf(bVal));
-                    tvChange.setText("找零：$" + Math.max(0, bVal - due));
+                    int finalDue = Math.max(0, rawDue - curDisc[0]);
+                    int payCash = (bVal == 0) ? finalDue : bVal;
+                    etCash.setText(String.valueOf(payCash));
+                    tvChange.setText("找零：$" + Math.max(0, payCash - finalDue));
                 }
             });
             quickCashRow.addView(qb, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -4590,17 +4770,31 @@ public class MainActivity extends Activity {
         cbClearAfterPay.setChecked(true);
         box.addView(cbClearAfterPay);
 
+        ScrollView svSettle = new ScrollView(this);
+        svSettle.addView(box);
+
         new AlertDialog.Builder(this)
             .setTitle("💰 現場收款結帳｜" + o.callNum + " (" + o.orderType + ")")
-            .setView(box)
+            .setView(svSettle)
             .setNegativeButton("取消", null)
-            .setPositiveButton("✅ 確認收款 ($" + due + ")", new DialogInterface.OnClickListener() {
+            .setPositiveButton("✅ 確認收款", new DialogInterface.OnClickListener() {
                 @Override public void onClick(DialogInterface d, int w) {
-                    int cashRec = due;
+                    int extraDisc = curDisc[0];
+                    int finalDue = Math.max(0, rawDue - extraDisc);
+                    int cashRec = finalDue;
                     try { cashRec = Integer.parseInt(etCash.getText().toString().trim()); } catch (Exception ignored) {}
+                    if (extraDisc > 0) {
+                        o.orderDiscount += extraDisc;
+                        o.total = finalDue;
+                        if (auditLogEnabled || staffModeEnabled) {
+                            dbHelper.insertAuditLog(
+                                staffModeEnabled ? currentStaffName : "店長",
+                                "SETTLE_DISCOUNT", o.callNum, "現場結帳折扣 -$" + extraDisc);
+                        }
+                    }
                     o.paymentMethod = selPay[0];
-                    o.cashReceived = "現金".equals(selPay[0]) ? cashRec : due;
-                    o.cashChange = "現金".equals(selPay[0]) ? Math.max(0, cashRec - due) : 0;
+                    o.cashReceived = "現金".equals(selPay[0]) ? cashRec : finalDue;
+                    o.cashChange = "現金".equals(selPay[0]) ? Math.max(0, cashRec - finalDue) : 0;
                     o.triggerCashDrawer = PosPrintEngine.autoOpenCashDrawerOnCash
                         && "現金".equals(o.paymentMethod)
                         && (licenseState == null || licenseState.hasFeature(LicenseManager.FEATURE_CASH_DRAWER));
@@ -4643,7 +4837,7 @@ public class MainActivity extends Activity {
                     } else if (o.triggerCashDrawer) {
                         PosPrintEngine.openCashDrawerAsync(receiptIp, receiptPort, null);
                     }
-                    Toast.makeText(MainActivity.this, "✅ " + o.callNum + " 已完成現場收款 (" + o.paymentMethod + " $" + due + ")", Toast.LENGTH_LONG).show();
+                    Toast.makeText(MainActivity.this, "✅ " + o.callNum + " 已完成現場收款 (" + o.paymentMethod + " $" + finalDue + ")", Toast.LENGTH_LONG).show();
                 }
             })
             .show();
@@ -4712,6 +4906,13 @@ public class MainActivity extends Activity {
         addSectionHeader(box, "2. 選擇合併付款方式：");
         addGridSingleSelect(box, payMethods, selPay, 5, gridW, null);
 
+        final EditText etMergeDisc = new EditText(this);
+        etMergeDisc.setInputType(InputType.TYPE_CLASS_NUMBER);
+        etMergeDisc.setHint("合併現場折扣 / 折價券 $ (選填)");
+        etMergeDisc.setTextColor(Color.parseColor("#FCA5A5"));
+        etMergeDisc.setHintTextColor(Color.parseColor("#94A3B8"));
+        box.addView(etMergeDisc);
+
         final EditText etCash = new EditText(this);
         etCash.setInputType(InputType.TYPE_CLASS_NUMBER);
         etCash.setHint("現金實收金額 (留空代表剛好)");
@@ -4749,6 +4950,13 @@ public class MainActivity extends Activity {
                         Toast.makeText(MainActivity.this, "❌ 請至少勾選 1 筆訂單", Toast.LENGTH_SHORT).show();
                         return;
                     }
+                    int mergeDisc = 0;
+                    try {
+                        String ds = etMergeDisc.getText().toString().trim();
+                        if (!ds.isEmpty()) mergeDisc = Math.max(0, Math.min(totalDue, Integer.parseInt(ds)));
+                    } catch (Exception ignored) {}
+                    totalDue = Math.max(0, totalDue - mergeDisc);
+
                     int cashRec = totalDue;
                     try {
                         String s = etCash.getText().toString().trim();
@@ -4763,6 +4971,10 @@ public class MainActivity extends Activity {
                         if (i > 0) nums.append("+");
                         nums.append(o.callNum);
                         o.paymentMethod = selPay[0];
+                        if (i == 0 && mergeDisc > 0) {
+                            o.orderDiscount += mergeDisc;
+                            o.total = Math.max(0, o.total - mergeDisc);
+                        }
                         o.cashReceived = (i == 0 && "現金".equals(selPay[0])) ? cashRec : o.total;
                         o.cashChange = (i == 0) ? change : 0;
                         if (cbClearMerge.isChecked()) o.tableCleared = true;

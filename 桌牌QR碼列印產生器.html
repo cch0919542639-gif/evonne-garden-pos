@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>POS 門市 A4 桌牌 QR Code 電腦列印產生器</title>
+  <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+  <style>
+    * { box-sizing: border-box; font-family: "Microsoft JhengHei", "PingFang TC", sans-serif; }
+    body { margin: 0; background: #0f172a; color: #f8fafc; }
+    .panel {
+      max-width: 960px; margin: 20px auto; padding: 20px;
+      background: #1e293b; border: 1px solid #334155; border-radius: 12px;
+    }
+    h1 { margin: 0 0 8px; font-size: 20px; color: #34d399; }
+    .hint { font-size: 13px; color: #94a3b8; margin-bottom: 16px; line-height: 1.6; }
+    .row { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
+    .field { flex: 1; min-width: 240px; }
+    label { display: block; font-size: 13px; color: #cbd5e1; margin-bottom: 4px; font-weight: 700; }
+    input, textarea {
+      width: 100%; padding: 9px 12px; border-radius: 8px;
+      border: 1px solid #475569; background: #0f172a; color: #fff; font-size: 14px;
+    }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+    button {
+      border: none; border-radius: 8px; padding: 10px 18px; font-size: 15px;
+      font-weight: 700; cursor: pointer;
+    }
+    .btn-gen { background: #38bdf8; color: #0f172a; }
+    .btn-print { background: #10b981; color: #052e16; }
+
+    /* A4 列印預覽與排版 */
+    .a4-wrap {
+      max-width: 210mm; margin: 0 auto 40px; background: #fff; color: #0f172a;
+      padding: 10mm; box-shadow: 0 8px 30px rgba(0,0,0,.4);
+    }
+    .cards-grid {
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 8mm;
+    }
+    .standee-card {
+      border: 1.5px dashed #94a3b8; border-radius: 10px; padding: 12px 14px;
+      display: flex; flex-direction: column; align-items: center; text-align: center;
+      background: #fff; page-break-inside: avoid; break-inside: avoid;
+      min-height: 78mm; justify-content: space-between;
+    }
+    .s-store { font-size: 14px; font-weight: 700; color: #0f766e; letter-spacing: 1px; }
+    .s-table {
+      font-size: 26px; font-weight: 900; color: #0f172a;
+      background: #fef3c7; border: 2px solid #f59e0b; border-radius: 8px;
+      padding: 3px 18px; margin: 6px 0;
+    }
+    .s-qr { margin: 6px 0; padding: 6px; background: #fff; border: 1px solid #e2e8f0; border-radius: 6px; }
+    .s-tip { font-size: 13px; font-weight: 700; color: #334155; margin-top: 4px; }
+    .s-url { font-size: 9px; color: #94a3b8; word-break: break-all; margin-top: 2px; max-width: 100%; }
+
+    @media print {
+      body { background: #fff; }
+      .no-print { display: none !important; }
+      .a4-wrap { margin: 0; padding: 6mm; box-shadow: none; max-width: none; }
+      .cards-grid { gap: 6mm; }
+      .standee-card { border: 1px dashed #64748b; }
+    }
+  </style>
+</head>
+<body>
+  <div class="panel no-print">
+    <h1>🖨️ 門市 A4 桌牌 QR Code 電腦列印產生器（適合裁切護貝長期使用）</h1>
+    <div class="hint">
+      使用說明：<br>
+      1. 貼上您的 <b>Google Apps Script 點餐網址</b>（從平板「⚙️ 雙機與設定」查看），或輸入主機區網副機網址（例如 <code>http://192.168.0.105:8088</code>）。<br>
+      2. 設定店名與桌號清單，點「🔄 產生 A4 桌牌」後，按 <b>「🖨️ 列印 / 另存 PDF」</b> 即可用電腦印表機印出後裁切護貝！
+    </div>
+    <div class="row">
+      <div class="field">
+        <label>店名 / 品牌名稱</label>
+        <input id="inpStore" value="伊凡的花園" />
+      </div>
+      <div class="field" style="flex: 2;">
+        <label>點餐系統網址（Google Apps Script /exec 網址 或 區網副機網址）</label>
+        <input id="inpUrl" placeholder="https://script.google.com/macros/s/xxxxx/exec" />
+      </div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label>桌號清單（以逗號分隔，可自由增減）</label>
+        <input id="inpTables" value="1桌, 2桌, 3桌, 4桌, 5桌, 6桌, 7桌, 8桌, 9桌, 10桌, 11桌, 12桌, 13桌, 外帶" />
+      </div>
+    </div>
+    <div class="actions">
+      <button class="btn-gen" onclick="generateCards()">🔄 產生 / 更新 A4 桌牌</button>
+      <button class="btn-print" onclick="window.print()">🖨️ 電腦列印 / 另存 PDF（Ctrl + P）</button>
+    </div>
+  </div>
+
+  <div class="a4-wrap">
+    <div id="grid" class="cards-grid"></div>
+  </div>
+
+  <script>
+    function buildTableUrl(baseUrl, tableName) {
+      const clean = (baseUrl || "").trim();
+      if (!clean) return "";
+      const sep = clean.includes("?") ? "&" : "?";
+      if (clean.includes(":8088") || !clean.includes("script.google.com")) {
+        return clean + sep + "table=" + encodeURIComponent(tableName);
+      }
+      return clean + sep + "page=order&table=" + encodeURIComponent(tableName);
+    }
+
+    function generateCards() {
+      const store = document.getElementById("inpStore").value.trim() || "智慧餐飲 POS";
+      const baseUrl = document.getElementById("inpUrl").value.trim();
+      const rawTables = document.getElementById("inpTables").value.split(/[,，\n]+/).map(s => s.trim()).filter(Boolean);
+      const grid = document.getElementById("grid");
+      grid.innerHTML = "";
+
+      if (!baseUrl) {
+        grid.innerHTML = "<div style='grid-column:1/-1;padding:30px;text-align:center;color:#dc2626;font-weight:700'>請先在上方輸入點餐系統網址，再點「產生 A4 桌牌」</div>";
+        return;
+      }
+
+      localStorage.setItem("pos_qr_print_store", store);
+      localStorage.setItem("pos_qr_print_url", baseUrl);
+      localStorage.setItem("pos_qr_print_tables", rawTables.join(", "));
+
+      rawTables.forEach((tbl, idx) => {
+        const targetUrl = buildTableUrl(baseUrl, tbl);
+        const card = document.createElement("div");
+        card.className = "standee-card";
+        card.innerHTML = `
+          <div class="s-store">🌿 ${escapeHtml(store)}</div>
+          <div class="s-table">${escapeHtml(tbl)}</div>
+          <div class="s-qr" id="qr_${idx}"></div>
+          <div class="s-tip">📱 請使用手機相機掃碼點餐</div>
+          <div class="s-url">${escapeHtml(targetUrl)}</div>
+        `;
+        grid.appendChild(card);
+
+        if (typeof QRCode !== "undefined") {
+          new QRCode(document.getElementById("qr_" + idx), {
+            text: targetUrl,
+            width: 150,
+            height: 150,
+            colorDark: "#000000",
+            colorLight: "#ffffff",
+            correctLevel: QRCode.CorrectLevel.M
+          });
+        } else {
+          document.getElementById("qr_" + idx).innerHTML = "<div style='padding:20px;color:#dc2626;font-size:12px'>請確認電腦已連線網際網路以載入 QR 產生器</div>";
+        }
+      });
+    }
+
+    function escapeHtml(str) {
+      return str.replace(/[&<>"']/g, m => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[m]));
+    }
+
+    // 載入上次設定
+    window.addEventListener("DOMContentLoaded", () => {
+      const s = localStorage.getItem("pos_qr_print_store");
+      const u = localStorage.getItem("pos_qr_print_url");
+      const t = localStorage.getItem("pos_qr_print_tables");
+      if (s) document.getElementById("inpStore").value = s;
+      if (u) document.getElementById("inpUrl").value = u;
+      if (t) document.getElementById("inpTables").value = t;
+      if (u) generateCards();
+    });
+  </script>
+</body>
+</html>

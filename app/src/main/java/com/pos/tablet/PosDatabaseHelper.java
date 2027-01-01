@@ -370,6 +370,8 @@ public class PosDatabaseHelper extends SQLiteOpenHelper {
         SQLiteDatabase db = getWritableDatabase();
         ContentValues cv = new ContentValues();
         cv.put("payment_method", rec.paymentMethod != null ? rec.paymentMethod : "現金");
+        cv.put("order_discount", rec.orderDiscount);
+        cv.put("total", rec.total);
         cv.put("cash_received", rec.cashReceived);
         cv.put("cash_change", rec.cashChange);
         cv.put("payment_tx_id", rec.paymentTxId != null ? rec.paymentTxId : "");
@@ -377,6 +379,18 @@ public class PosDatabaseHelper extends SQLiteOpenHelper {
         cv.put("buyer_tax_id", rec.buyerTaxId != null ? rec.buyerTaxId : "");
         cv.put("carrier_type", rec.carrierType != null ? rec.carrierType : "PAPER");
         cv.put("carrier_code", rec.carrierCode != null ? rec.carrierCode : "");
+        db.update("orders", cv, "id = ?", new String[]{String.valueOf(rec.dbId)});
+    }
+
+    public void updateOrderItemsAndTotal(MainActivity.OrderRecord rec) {
+        if (rec == null || rec.dbId <= 0) return;
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues cv = new ContentValues();
+        cv.put("items_json", serializeCartItems(rec.items));
+        cv.put("items_summary", buildItemsSummary(rec.items));
+        cv.put("order_discount", rec.orderDiscount);
+        cv.put("total", rec.total);
+        cv.put("sticker_count", rec.stickerCount);
         db.update("orders", cv, "id = ?", new String[]{String.valueOf(rec.dbId)});
     }
 
